@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
@@ -325,5 +326,58 @@ func TestUpdatePageServiceFailures(t *testing.T) {
 	kitExpect(t, kitSend(t, app(reread), "PATCH", "/projects/p1/pages/pg1", `{"name":"a"}`), 500, "Failed to fetch updated page")
 	if reread.updates == nil {
 		t.Fatal("update was not applied before the re-read failed")
+	}
+}
+
+func TestPageCodePreamble(t *testing.T) {
+	const preamble = `{"version":1,"imports":"","top":"","body":"const n = 1;","compiledJs":"return function useCompiledPageBindings() { return {}; };"}`
+	t.Run("create stores a valid preamble", func(t *testing.T) {
+		svc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", svc), "POST", "/projects/p1/pages", `{"name":"About","type":"page","codePreamble":`+preamble+`}`), 201)
+		if got := string(svc.created.CodePreamble); got != preamble {
+			t.Fatalf("CodePreamble = %s, want %s", got, preamble)
+		}
+	})
+	t.Run("create with null stores nothing", func(t *testing.T) {
+		svc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", svc), "POST", "/projects/p1/pages", `{"name":"About","type":"page","codePreamble":null}`), 201)
+		if svc.created.CodePreamble != nil {
+			t.Fatalf("CodePreamble = %s, want nil", svc.created.CodePreamble)
+		}
+	})
+	t.Run("update stores a valid preamble", func(t *testing.T) {
+		svc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", svc), "PATCH", "/projects/p1/pages/pg1", `{"codePreamble":`+preamble+`}`), 200)
+		want := map[string]any{"CodePreamble": json.RawMessage(preamble)}
+		if !reflect.DeepEqual(svc.updates, want) {
+			t.Fatalf("updates = %#v, want %#v", svc.updates, want)
+		}
+	})
+	t.Run("update with null clears the column", func(t *testing.T) {
+		svc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", svc), "PATCH", "/projects/p1/pages/pg1", `{"codePreamble":null}`), 200)
+		value, ok := svc.updates["CodePreamble"]
+		if !ok || value != nil || len(svc.updates) != 1 {
+			t.Fatalf("updates = %#v, want CodePreamble: nil", svc.updates)
+		}
+	})
+	for _, body := range []string{
+		`{"codePreamble":[]}`,
+		`{"codePreamble":"code"}`,
+		`{"codePreamble":{"imports":"","top":"","body":"","extra":1}}`,
+		`{"codePreamble":{"imports":"","top":"","body":"","compiledJs":"` + strings.Repeat("x", 250_000) + `"}}`,
+	} {
+		t.Run("rejects "+body[:min(len(body), 60)], func(t *testing.T) {
+			created := &pageHandlerStub{}
+			kitExpect(t, kitSend(t, pageHandlerApp("u1", created), "POST", "/projects/p1/pages", `{"name":"a","type":"page",`+body[1:]), 400, "codePreamble")
+			if created.created != nil {
+				t.Fatal("page was created")
+			}
+			updated := &pageHandlerStub{}
+			kitExpect(t, kitSend(t, pageHandlerApp("u1", updated), "PATCH", "/projects/p1/pages/pg1", body), 400, "codePreamble")
+			if updated.updates != nil {
+				t.Fatalf("service updated %v", updated.updates)
+			}
+		})
 	}
 }

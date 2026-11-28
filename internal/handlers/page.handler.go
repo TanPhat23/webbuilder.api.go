@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"my-go-app/internal/authz"
 	"my-go-app/internal/dto"
@@ -21,6 +22,7 @@ var pageAllowedCols = map[string]string{
 	"styles":        "Styles",
 	"contentTypeId": "ContentTypeId",
 	"requireAuth":   "RequireAuth",
+	"codePreamble":  "CodePreamble",
 }
 
 type PageHandler struct {
@@ -98,6 +100,13 @@ func (h *PageHandler) Create(c fiber.Ctx) error {
 	if err := c.Bind().Body(req); err != nil {
 		return err
 	}
+	if err := validateCodePreamble(req.CodePreamble); err != nil {
+		return utils.SendError(c, fiber.StatusBadRequest, err.Error(), err, userID)
+	}
+	var codePreamble json.RawMessage
+	if !isJSONNull(req.CodePreamble) {
+		codePreamble = req.CodePreamble
+	}
 
 	now := time.Now()
 	pageID := req.Id
@@ -132,6 +141,7 @@ func (h *PageHandler) Create(c fiber.Ctx) error {
 		ContentTypeId: contentTypeID,
 		RequireAuth:   requireAuth,
 		Styles:        req.Styles,
+		CodePreamble:  codePreamble,
 		ProjectId:     projectID,
 		AuditFields: models.AuditFields{
 			CreatedAt: now,
@@ -170,6 +180,9 @@ func (h *PageHandler) Update(c fiber.Ctx) error {
 	if err := c.Bind().Body(req); err != nil {
 		return err
 	}
+	if err := validateCodePreamble(req.CodePreamble); err != nil {
+		return utils.SendError(c, fiber.StatusBadRequest, err.Error(), err, userID)
+	}
 
 	rawBody := map[string]any{}
 	utils.SetIfNotNil(rawBody, "name", req.Name)
@@ -196,6 +209,13 @@ func (h *PageHandler) Update(c fiber.Ctx) error {
 		rawBody["styles"] = req.Styles
 	}
 	utils.SetIfNotNil(rawBody, "requireAuth", req.RequireAuth)
+	if len(req.CodePreamble) > 0 {
+		if isJSONNull(req.CodePreamble) {
+			rawBody["codePreamble"] = nil
+		} else {
+			rawBody["codePreamble"] = req.CodePreamble
+		}
+	}
 
 	updates, err := utils.BuildColumnUpdates(rawBody, pageAllowedCols)
 	if err != nil {
