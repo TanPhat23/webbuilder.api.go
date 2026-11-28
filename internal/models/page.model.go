@@ -31,7 +31,7 @@ type Page struct {
 	RequireAuth   bool            `gorm:"column:RequireAuth;not null;default:false" json:"requireAuth"`
 	Logic         json.RawMessage `gorm:"column:Logic;type:jsonb" json:"logic,omitempty"`
 	Styles        json.RawMessage `gorm:"column:Styles;type:jsonb" json:"styles,omitempty"`
-	CodePreamble  json.RawMessage `gorm:"column:CodePreamble;type:jsonb" json:"codePreamble,omitempty"`
+	CodePreamble  json.RawMessage `gorm:"column:CodePreamble;type:jsonb" json:"codePreamble"`
 	AuditFields
 
 	// Owned by realtime: incremented on every committed logic update.

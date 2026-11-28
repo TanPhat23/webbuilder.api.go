@@ -1,6 +1,10 @@
 package models
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestNormalizeExplicitSlugForType(t *testing.T) {
 	validCases := []struct {
@@ -62,5 +66,22 @@ func TestCanonicalRoutePattern(t *testing.T) {
 	}
 	if got := CanonicalRoutePattern("*"); got != "*" {
 		t.Fatalf("CanonicalRoutePattern(*) = %q", got)
+	}
+}
+
+func TestPageCodePreambleJSON(t *testing.T) {
+	cleared, err := json.Marshal(Page{Id: "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cleared), `"codePreamble":null`) {
+		t.Fatalf("cleared page = %s, want codePreamble:null", cleared)
+	}
+	set, err := json.Marshal(Page{Id: "p1", CodePreamble: json.RawMessage(`{"body":"x"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(set), `"codePreamble":{"body":"x"}`) {
+		t.Fatalf("page = %s, want codePreamble object", set)
 	}
 }
