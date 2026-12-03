@@ -275,3 +275,22 @@ func TestConvertToEditorElementStructAndErrors(t *testing.T) {
 		t.Fatal("expected unmarshal error for numeric id")
 	}
 }
+
+// The editor treats these as containers too (CONTAINER_ELEMENT_TYPES in site-runtime), so their
+// children must be nested, or a component or page built from them loads as empty boxes.
+func TestBuildElementTreeNestsChildrenUnderEveryEditorContainer(t *testing.T) {
+	for _, typ := range []string{"Article", "Header", "Footer", "Nav", "Aside", "Table"} {
+		t.Run(typ, func(t *testing.T) {
+			root := "root"
+			roots := BuildElementTree([]models.EditorElement{
+				el("root", typ, nil),
+				el("title", "Heading", &root),
+				el("body", "Text", &root),
+			})
+			if len(roots) != 1 {
+				t.Fatalf("roots = %d, want 1", len(roots))
+			}
+			assertStringIDs(t, typ+" children", childIDs(t, roots[0]), []string{"title", "body"})
+		})
+	}
+}
