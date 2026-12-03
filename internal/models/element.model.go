@@ -5,16 +5,23 @@ import "encoding/json"
 // Type classification maps for optimized type checking
 var (
 	containerTypes = map[string]bool{
-		"Section":          true,
-		"Frame":            true,
-		"Carousel":         true,
-		"List":             true,
-		"Select":           true,
-		"Form":             true,
-		"DataLoader":       true,
-		"CMSContentList":   true,
-		"CMSContentItem":   true,
-		"CMSContentGrid":   true,
+		"Section":        true,
+		"Frame":          true,
+		"Carousel":       true,
+		"List":           true,
+		"Select":         true,
+		"Form":           true,
+		"DataLoader":     true,
+		"CMSContentList": true,
+		"CMSContentItem": true,
+		"CMSContentGrid": true,
+		// Semantic containers the editor also nests children in (site-runtime CONTAINER_ELEMENT_TYPES).
+		"Table":   true,
+		"Nav":     true,
+		"Header":  true,
+		"Footer":  true,
+		"Article": true,
+		"Aside":   true,
 	}
 
 	cmsTypes = map[string]bool{
