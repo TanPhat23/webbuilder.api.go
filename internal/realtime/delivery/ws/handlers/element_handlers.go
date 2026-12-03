@@ -55,6 +55,15 @@ func (h *Handler) applyAndBroadcast(
 	return opErr
 }
 
+// stampPageID puts the joined page on every element of a created subtree. Clients send the
+// page once on the envelope, and the cached document and the broadcast need it on each node.
+func stampPageID(el *domainEntity.Element, pageID string) {
+	el.PageID = pageID
+	for i := range el.Elements {
+		stampPageID(&el.Elements[i], pageID)
+	}
+}
+
 func (h *Handler) createElement(ctx context.Context, client *wsentity.Client, msg domainEntity.Message) error {
 	pageID := client.PageID()
 	if pageID == "" {
@@ -70,6 +79,8 @@ func (h *Handler) createElement(ctx context.Context, client *wsentity.Client, ms
 	if err := validation.ElementCreate(&payload); err != nil {
 		return domainErrors.Wrap(domainErrors.CodeValidation, err)
 	}
+	// After validation, which bounds the tree's depth and size.
+	stampPageID(&payload.Element, pageID)
 
 	return h.applyAndBroadcast(ctx, client, msg, pageID,
 		func(ctx context.Context) (int64, error) {
