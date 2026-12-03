@@ -58,6 +58,34 @@ func TestElementCreate_BroadcastsToEveryoneWithSeqAndIDs(t *testing.T) {
 	}
 }
 
+func assertPageIDDeep(t *testing.T, where string, el domainEntity.Element, want string) {
+	t.Helper()
+	if el.PageID != want {
+		t.Fatalf("%s: element %q pageId = %q, want %q", where, el.ID, el.PageID, want)
+	}
+	for _, child := range el.Elements {
+		assertPageIDDeep(t, where, child, want)
+	}
+}
+
+func TestElementCreate_StampsThePageOnEveryNestedElement(t *testing.T) {
+	env, a, b := elementHandlersPair(t)
+	a.send("element:create", map[string]any{
+		"element": map[string]any{"type": "section", "id": "11111111-1111-4111-8111-111111111111", "elements": []any{
+			map[string]any{"type": "frame", "id": "22222222-2222-4222-8222-222222222222", "parentId": "11111111-1111-4111-8111-111111111111", "elements": []any{
+				map[string]any{"type": "text", "id": "33333333-3333-4333-8333-333333333333", "parentId": "22222222-2222-4222-8222-222222222222"},
+			}},
+		}},
+	}, "op-1", "req-1")
+
+	for name, c := range map[string]*handlerConn{"sender": a, "other": b} {
+		var p domainEntity.PayloadElementCreate
+		c.next("element:create").decode(t, &p)
+		assertPageIDDeep(t, name+" broadcast", p.Element, handlerTestPage)
+	}
+	assertPageIDDeep(t, "stored", env.els.created[0].el, handlerTestPage)
+}
+
 func TestElementCreate_RootParentIsAcceptedAndPassedThrough(t *testing.T) {
 	env, a, peer := elementHandlersPair(t)
 	if peer == nil {
