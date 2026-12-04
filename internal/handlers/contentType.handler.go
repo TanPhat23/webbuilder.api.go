@@ -89,16 +89,29 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 	if req.Slug != nil {
 		slug = *req.Slug
 	}
+	readRoles, err := models.NormalizeAllowedRoles(req.AllowedReadRoles)
+	if err != nil {
+		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
+	}
+	createRoles, err := models.NormalizeAllowedRoles(req.AllowedCreateRoles)
+	if err != nil {
+		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
+	}
 
 	contentType := &models.ContentType{
-		ProjectId:        projectID,
-		Name:             req.Name,
-		Slug:             slug,
-		Description:      req.Description,
-		PublicRead:       publicRead,
-		PublicCreate:     publicCreate,
-		DefaultPublished: defaultPublished,
-		RateLimitPerMin:  rateLimit,
+		ProjectId:          projectID,
+		Name:               req.Name,
+		Slug:               slug,
+		Description:        req.Description,
+		PublicRead:         publicRead,
+		PublicCreate:       publicCreate,
+		DefaultPublished:   defaultPublished,
+		RateLimitPerMin:    rateLimit,
+		AuthRead:           req.AuthRead != nil && *req.AuthRead,
+		AuthCreate:         req.AuthCreate != nil && *req.AuthCreate,
+		OwnerScoped:        req.OwnerScoped != nil && *req.OwnerScoped,
+		AllowedReadRoles:   readRoles,
+		AllowedCreateRoles: createRoles,
 	}
 
 	created, err := h.contentTypeService.CreateForUser(c.RequestCtx(), contentType, userID)
@@ -121,7 +134,7 @@ func (h *ContentTypeHandler) Update(c fiber.Ctx) error {
 		return err
 	}
 
-	if req.Name == nil && req.Slug == nil && req.Description == nil && req.PublicRead == nil && req.PublicCreate == nil && req.DefaultPublished == nil && req.RateLimitPerMin == nil {
+	if req.Name == nil && req.Slug == nil && req.Description == nil && req.PublicRead == nil && req.PublicCreate == nil && req.DefaultPublished == nil && req.RateLimitPerMin == nil && req.AuthRead == nil && req.AuthCreate == nil && req.OwnerScoped == nil && req.AllowedReadRoles == nil && req.AllowedCreateRoles == nil {
 		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": "At least one field must be updated"})
 	}
 
@@ -146,6 +159,29 @@ func (h *ContentTypeHandler) Update(c fiber.Ctx) error {
 	}
 	if req.RateLimitPerMin != nil {
 		updates["rateLimitPerMin"] = *req.RateLimitPerMin
+	}
+	if req.AuthRead != nil {
+		updates["authRead"] = *req.AuthRead
+	}
+	if req.AuthCreate != nil {
+		updates["authCreate"] = *req.AuthCreate
+	}
+	if req.OwnerScoped != nil {
+		updates["ownerScoped"] = *req.OwnerScoped
+	}
+	if req.AllowedReadRoles != nil {
+		readRoles, roleErr := models.NormalizeAllowedRoles(req.AllowedReadRoles)
+		if roleErr != nil {
+			return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": roleErr.Error()})
+		}
+		updates["allowedReadRoles"] = readRoles
+	}
+	if req.AllowedCreateRoles != nil {
+		createRoles, roleErr := models.NormalizeAllowedRoles(req.AllowedCreateRoles)
+		if roleErr != nil {
+			return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": roleErr.Error()})
+		}
+		updates["allowedCreateRoles"] = createRoles
 	}
 
 	updated, err := h.contentTypeService.PatchForUser(c.RequestCtx(), id, userID, updates)

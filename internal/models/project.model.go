@@ -20,12 +20,79 @@ var (
 	}
 )
 
+var validOAuthProviders = map[string]struct{}{
+	"google":        {},
+	"github":        {},
+	"discord":       {},
+	"apple":         {},
+	"facebook":      {},
+	"twitter":       {},
+	"linkedin_oidc": {},
+}
+
+var validSiteRoleRe = regexp.MustCompile(`^[a-z0-9_:-]{1,64}$`)
+
+// NormalizeAllowedRoles trims, lowercases, deduplicates, and validates site role names.
+func NormalizeAllowedRoles(raw []string) (StringSlice, error) {
+	if len(raw) == 0 {
+		return StringSlice{}, nil
+	}
+	if len(raw) > 20 {
+		return nil, errors.New("at most 20 roles can be configured")
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make(StringSlice, 0, len(raw))
+	for _, entry := range raw {
+		clean := strings.ToLower(strings.TrimSpace(entry))
+		if clean == "" {
+			continue
+		}
+		if !validSiteRoleRe.MatchString(clean) {
+			return nil, errors.New("roles may only contain lowercase letters, numbers, _, :, or - (max 64 chars)")
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
+func normalizeOAuthProviders(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		clean := strings.ToLower(strings.TrimSpace(entry))
+		if clean == "" {
+			continue
+		}
+		if _, ok := validOAuthProviders[clean]; !ok {
+			return nil, errors.New("unsupported oauth provider: " + clean)
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 type ProjectAuthConfig struct {
-	Provider        string `json:"provider"`
-	SupabaseURL     string `json:"supabaseUrl"`
-	SupabaseAnonKey string `json:"supabaseAnonKey"`
-	LoginPath       string `json:"loginPath,omitempty"`
-	AfterLoginPath  string `json:"afterLoginPath,omitempty"`
+	Provider          string   `json:"provider"`
+	SupabaseURL       string   `json:"supabaseUrl"`
+	SupabaseAnonKey   string   `json:"supabaseAnonKey"`
+	LoginPath         string   `json:"loginPath,omitempty"`
+	AfterLoginPath    string   `json:"afterLoginPath,omitempty"`
+	ResetPasswordPath string   `json:"resetPasswordPath,omitempty"`
+	OAuthProviders    []string `json:"oauthProviders,omitempty"`
 }
 
 type Project struct {
@@ -147,8 +214,18 @@ func ValidateProjectAuthConfig(raw json.RawMessage) (*json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	resetPasswordPath, err := validateSafeRelativePath(cfg.ResetPasswordPath, "/reset-password")
+	if err != nil {
+		return nil, err
+	}
+	oauthProviders, err := normalizeOAuthProviders(cfg.OAuthProviders)
+	if err != nil {
+		return nil, err
+	}
 	cfg.LoginPath = loginPath
 	cfg.AfterLoginPath = afterLoginPath
+	cfg.ResetPasswordPath = resetPasswordPath
+	cfg.OAuthProviders = oauthProviders
 
 	encoded, err := json.Marshal(cfg)
 	if err != nil {

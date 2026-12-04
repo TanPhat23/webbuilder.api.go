@@ -22,6 +22,7 @@ var pageAllowedCols = map[string]string{
 	"styles":        "Styles",
 	"contentTypeId": "ContentTypeId",
 	"requireAuth":   "RequireAuth",
+	"allowedRoles":  "AllowedRoles",
 	"codePreamble":  "CodePreamble",
 }
 
@@ -131,7 +132,15 @@ func (h *PageHandler) Create(c fiber.Ctx) error {
 		v := *req.ContentTypeId
 		contentTypeID = &v
 	}
-	requireAuth := req.RequireAuth != nil && *req.RequireAuth && req.Type != models.PageTypeComponent
+	var allowedRoles models.StringSlice
+	if req.AllowedRoles != nil && req.Type != models.PageTypeComponent {
+		normalizedRoles, roleErr := models.NormalizeAllowedRoles(req.AllowedRoles)
+		if roleErr != nil {
+			return utils.SendError(c, fiber.StatusBadRequest, roleErr.Error(), roleErr, userID)
+		}
+		allowedRoles = normalizedRoles
+	}
+	requireAuth := ((req.RequireAuth != nil && *req.RequireAuth) || len(allowedRoles) > 0) && req.Type != models.PageTypeComponent
 
 	page := &models.Page{
 		Id:            pageID,
@@ -140,6 +149,7 @@ func (h *PageHandler) Create(c fiber.Ctx) error {
 		Type:          req.Type,
 		ContentTypeId: contentTypeID,
 		RequireAuth:   requireAuth,
+		AllowedRoles:  allowedRoles,
 		Styles:        req.Styles,
 		CodePreamble:  codePreamble,
 		ProjectId:     projectID,
@@ -209,6 +219,16 @@ func (h *PageHandler) Update(c fiber.Ctx) error {
 		rawBody["styles"] = req.Styles
 	}
 	utils.SetIfNotNil(rawBody, "requireAuth", req.RequireAuth)
+	if req.AllowedRoles != nil {
+		normalizedRoles, roleErr := models.NormalizeAllowedRoles(req.AllowedRoles)
+		if roleErr != nil {
+			return utils.SendError(c, fiber.StatusBadRequest, roleErr.Error(), roleErr, userID)
+		}
+		rawBody["allowedRoles"] = normalizedRoles
+		if len(normalizedRoles) > 0 {
+			rawBody["requireAuth"] = true
+		}
+	}
 	if len(req.CodePreamble) > 0 {
 		if isJSONNull(req.CodePreamble) {
 			rawBody["codePreamble"] = nil

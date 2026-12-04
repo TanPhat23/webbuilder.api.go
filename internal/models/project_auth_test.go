@@ -26,7 +26,7 @@ func TestValidateProjectAuthConfig(t *testing.T) {
 		if err := json.Unmarshal(*got, &cfg); err != nil {
 			t.Fatal(err)
 		}
-		if cfg.SupabaseURL != "https://abcd1234.supabase.co" || cfg.LoginPath != "/login" || cfg.AfterLoginPath != "/" {
+		if cfg.SupabaseURL != "https://abcd1234.supabase.co" || cfg.LoginPath != "/login" || cfg.AfterLoginPath != "/" || cfg.ResetPasswordPath != "/reset-password" {
 			t.Fatalf("unexpected normalized config: %+v", cfg)
 		}
 	})
@@ -47,8 +47,10 @@ func TestValidateProjectAuthConfig(t *testing.T) {
 		"path rejected":      `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co/extra","supabaseAnonKey":"sb_publishable_123"}`,
 		"sb_secret rejected": `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_secret_abc123"}`,
 		"service_role jwt":   `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"` + serviceJWT + `"}`,
-		"open redirect":      `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_publishable_123","loginPath":"//evil.com"}`,
-		"unknown provider":   `{"provider":"custom","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_publishable_123"}`,
+		"open redirect":        `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_publishable_123","loginPath":"//evil.com"}`,
+		"reset open redirect":  `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_publishable_123","resetPasswordPath":"//evil.com"}`,
+		"bad oauth provider":   `{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_publishable_123","oauthProviders":["google","myspace"]}`,
+		"unknown provider":     `{"provider":"custom","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"sb_publishable_123"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -57,4 +59,30 @@ func TestValidateProjectAuthConfig(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("normalizes and deduplicates oauthProviders and roles", func(t *testing.T) {
+		raw := json.RawMessage(`{"provider":"supabase","supabaseUrl":"https://demo.supabase.co","supabaseAnonKey":"` + anonJWT + `","oauthProviders":["Google","github","google"]}`)
+		got, err := ValidateProjectAuthConfig(raw)
+		if err != nil || got == nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var cfg ProjectAuthConfig
+		if err := json.Unmarshal(*got, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.OAuthProviders) != 2 || cfg.OAuthProviders[0] != "google" || cfg.OAuthProviders[1] != "github" {
+			t.Fatalf("unexpected oauthProviders: %v", cfg.OAuthProviders)
+		}
+
+		roles, err := NormalizeAllowedRoles([]string{" Admin ", "VIP", "admin", ""})
+		if err != nil {
+			t.Fatalf("NormalizeAllowedRoles failed: %v", err)
+		}
+		if len(roles) != 2 || roles[0] != "admin" || roles[1] != "vip" {
+			t.Fatalf("unexpected roles: %v", roles)
+		}
+		if _, err := NormalizeAllowedRoles([]string{"bad role!"}); err == nil {
+			t.Fatal("expected invalid role characters to be rejected")
+		}
+	})
 }

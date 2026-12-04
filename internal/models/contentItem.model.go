@@ -9,7 +9,8 @@ type ContentItem struct {
 	Slug          string `gorm:"column:Slug;type:varchar(255);unique;not null" json:"slug"`
 	Title         string `gorm:"column:Title;type:varchar(255);not null" json:"title"`
 
-	Published bool `gorm:"column:Published;not null;default:false" json:"published"`
+	Published  bool    `gorm:"column:Published;not null;default:false" json:"published"`
+	SiteUserId *string `gorm:"column:SiteUserId;type:varchar(255);index" json:"siteUserId,omitempty"`
 
 	AuditFields
 }

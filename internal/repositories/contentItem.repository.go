@@ -295,3 +295,55 @@ func (r *ContentItemRepository) GetBySlug(ctx context.Context, contentTypeID, sl
 
 	return &contentItem, nil
 }
+
+func (r *ContentItemRepository) ListScopedPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, error) {
+	if contentTypeID == "" {
+		return nil, errors.New("contentTypeID is required")
+	}
+	if limit <= 0 || limit > MaxPageSize {
+		limit = DefaultPageSize
+	}
+	if sortOrder != "asc" && sortOrder != "desc" {
+		sortOrder = "desc"
+	}
+	orderDirs, ok := publicContentItemOrders[sortBy]
+	if !ok {
+		orderDirs = publicContentItemOrders["CreatedAt"]
+	}
+	orderExpr := orderDirs[sortOrder]
+
+	query := r.db.WithContext(ctx).
+		Model(&models.ContentItem{}).
+		Joins(`JOIN public."ContentType" ON public."ContentType"."Id" = public."ContentItem"."ContentTypeId" JOIN public."Project" ON public."Project"."Id" = public."ContentType"."ProjectId"`).
+		Where(`public."ContentItem"."ContentTypeId" = ? AND public."ContentItem"."Published" = ? AND public."Project"."Published" = true AND public."Project"."DeletedAt" IS NULL`, contentTypeID, true)
+	if siteUserID != "" {
+		query = query.Where(`public."ContentItem"."SiteUserId" = ?`, siteUserID)
+	}
+	var contentItems []models.ContentItem
+	err := query.
+		Preload("FieldValues.Field").
+		Preload("ContentType").
+		Order(orderExpr).
+		Limit(limit).
+		Find(&contentItems).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to get scoped content items: %w", err)
+	}
+	return contentItems, nil
+}
+
+func (r *ContentItemRepository) DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error {
+	if contentTypeID == "" || itemID == "" || siteUserID == "" {
+		return errors.New("contentTypeID, itemID, and siteUserID are required")
+	}
+	rowsAffected, err := gorm.G[models.ContentItem](r.db).
+		Where(`"ContentTypeId" = ? AND "Id" = ? AND "SiteUserId" = ?`, contentTypeID, itemID, siteUserID).
+		Delete(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to delete owned content item: %w", err)
+	}
+	if rowsAffected == 0 {
+		return ErrContentItemNotFound
+	}
+	return nil
+}

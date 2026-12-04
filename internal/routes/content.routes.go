@@ -22,13 +22,15 @@ func RegisterContent(publicGroup, privateGroup fiber.Router, repos *repositories
 	contentFieldHandler := handlers.NewContentFieldHandler(contentFieldService)
 	contentItemHandler := handlers.NewContentItemHandler(contentItemService)
 	publicCollectionService := services.NewPublicCollectionService(repos.ContentTypeRepository, repos.ContentItemRepository).WithEventEmitter(itemEmitter)
-	publicCollectionHandler := handlers.NewPublicCollectionHandler(publicCollectionService)
+	publicCollectionHandler := handlers.NewPublicCollectionHandler(publicCollectionService).WithProjectRepo(repos.ProjectRepository)
 	authorizer := services.NewProjectAuthorizer(repos.ProjectRepository)
 
 	publicGroup.Get("/public/content", contentItemHandler.ListPublic)
 	publicGroup.Get("/public/content/:contentTypeId/*", contentItemHandler.GetPublicBySlug)
 	publicGroup.Get("/public/projects/:projectId/collections/:collection/items", publicCollectionHandler.ListPublicItems)
+	publicGroup.Get("/public/projects/:projectId/collections/:collection/items/*", publicCollectionHandler.GetPublicItem)
 	publicGroup.Post("/public/projects/:projectId/collections/:collection/items", publicCollectionHandler.SubmitPublicItem)
+	publicGroup.Delete("/public/projects/:projectId/collections/:collection/items/:itemId", publicCollectionHandler.DeletePublicItem)
 
 	privateGroup.Get("/projects/:projectid/content-types", authorizer.RequireProjectPermission("projectid", authz.PermCMSView), contentTypeHandler.List)
 	privateGroup.Post("/projects/:projectid/content-types", authorizer.RequireProjectPermission("projectid", authz.PermCMSEdit), contentTypeHandler.Create)

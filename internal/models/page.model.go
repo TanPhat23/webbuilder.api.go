@@ -29,6 +29,7 @@ type Page struct {
 	Type          string          `gorm:"column:Type;type:varchar(255);not null" json:"type"`
 	ContentTypeId *string         `gorm:"column:ContentTypeId;type:text" json:"contentTypeId,omitempty"`
 	RequireAuth   bool            `gorm:"column:RequireAuth;not null;default:false" json:"requireAuth"`
+	AllowedRoles  StringSlice     `gorm:"column:AllowedRoles;type:jsonb" json:"allowedRoles,omitempty"`
 	Logic         json.RawMessage `gorm:"column:Logic;type:jsonb" json:"logic,omitempty"`
 	Styles        json.RawMessage `gorm:"column:Styles;type:jsonb" json:"styles,omitempty"`
 	CodePreamble  json.RawMessage `gorm:"column:CodePreamble;type:jsonb" json:"codePreamble"`
