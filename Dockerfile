@@ -18,6 +18,9 @@ COPY . .
 # Build the API binary
 RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o api ./cmd/api
 
+# Build the migration runner (the SQL migrations are embedded in the binary)
+RUN CGO_ENABLED=0 GOOS=linux go build -o migrate ./cmd/migrate
+
 # Final stage
 FROM alpine:latest
 
@@ -28,6 +31,8 @@ RUN apk --no-cache add ca-certificates
 
 # Copy the binary from builder stage
 COPY --from=builder /app/api .
+COPY --from=builder /app/migrate .
+COPY --from=builder /app/scripts/migrate-up.sh .
 
 # Expose port
 EXPOSE 8080
