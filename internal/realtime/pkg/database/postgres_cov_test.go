@@ -67,3 +67,19 @@ func TestNewPostgresConnectionInvalidURL(t *testing.T) {
 		t.Fatalf("expected parse error and nil db, got db=%v err=%v", db, err)
 	}
 }
+
+func TestResolvePoolLimitsDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("REALTIME_DB_MAX_OPEN_CONNS", "")
+	t.Setenv("REALTIME_DB_MAX_IDLE_CONNS", "")
+	maxOpen, maxIdle := resolvePoolLimits()
+	if maxOpen != 15 || maxIdle != 5 {
+		t.Fatalf("defaults = (%d, %d), want (15, 5)", maxOpen, maxIdle)
+	}
+
+	t.Setenv("REALTIME_DB_MAX_OPEN_CONNS", "10")
+	t.Setenv("REALTIME_DB_MAX_IDLE_CONNS", "12")
+	maxOpen, maxIdle = resolvePoolLimits()
+	if maxOpen != 10 || maxIdle != 10 {
+		t.Fatalf("clamped = (%d, %d), want (10, 10)", maxOpen, maxIdle)
+	}
+}

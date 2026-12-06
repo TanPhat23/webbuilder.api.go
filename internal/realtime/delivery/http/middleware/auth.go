@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	clerk "github.com/clerk/clerk-sdk-go/v2"
 	"github.com/clerk/clerk-sdk-go/v2/user"
@@ -20,7 +21,13 @@ import (
 	"my-go-app/internal/realtime/utils/logger"
 )
 
-const wsTicketRedisPrefix = "ws:ticket:"
+const (
+	wsTicketRedisPrefix = "ws:ticket:"
+	wsUserCachePrefix   = "ws:user:"
+	wsUserCacheTTL      = 5 * time.Minute
+)
+
+type wsUserFetcher func(ctx context.Context, subject string) (*entity.User, error)
 
 type wsTicketRecord struct {
 	UserID    string `json:"userId"`
@@ -47,14 +54,31 @@ func Auth(cfg *config.Config) fiber.Handler {
 //   - ?ticket=<opaque> single-use ticket consumed atomically from Redis
 func AuthWithRedis(cfg *config.Config, rdb *redis.Client) fiber.Handler {
 	userClient := newClerkUserClient(cfg)
+	var fetcher wsUserFetcher
+	if userClient != nil {
+		fetcher = func(ctx context.Context, subject string) (*entity.User, error) {
+			usr, err := userClient.Get(ctx, subject)
+			if err != nil {
+				return nil, err
+			}
+			mapped := &entity.User{ID: subject}
+			if payload, ok := decodeClerkUserPayload(usr); ok {
+				applyClerkUserFields(mapped, payload)
+			}
+			return mapped, nil
+		}
+	}
+	return authWithRedisAndFetcher(cfg, rdb, fetcher)
+}
 
+func authWithRedisAndFetcher(cfg *config.Config, rdb *redis.Client, fetcher wsUserFetcher) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		if cfg != nil && cfg.DevMode && !isProdEnv(cfg) {
 			return authenticateDevUser(c)
 		}
 
 		if ticket := strings.TrimSpace(c.Query("ticket")); ticket != "" {
-			return authenticateWSTicket(c, rdb, userClient, ticket)
+			return authenticateWSTicket(c, rdb, fetcher, ticket)
 		}
 
 		return writeAuthError(c, fiber.StatusUnauthorized, "Unauthorized: Missing or invalid WebSocket ticket")
@@ -79,7 +103,7 @@ func isProdEnv(cfg *config.Config) bool {
 	return cfg != nil && strings.HasPrefix(cfg.ClerkSecretKey, "sk_live_")
 }
 
-func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, userClient *user.Client, rawTicket string) error {
+func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, fetcher wsUserFetcher, rawTicket string) error {
 	if rdb == nil {
 		logger.Default().Errorf("Auth: Redis is not configured for WebSocket ticket verification")
 		return writeAuthError(c, fiber.StatusInternalServerError, "Server misconfigured: missing ticket store")
@@ -102,10 +126,7 @@ func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, userClient *user.Clien
 		return writeAuthError(c, fiber.StatusUnauthorized, "Unauthorized: Invalid ticket payload")
 	}
 
-	mappedUser := &entity.User{ID: payload.UserID}
-	if userClient != nil {
-		mappedUser = fetchMappedUser(ctx, userClient, payload.UserID)
-	}
+	mappedUser := resolveWSTicketUser(ctx, rdb, fetcher, payload.UserID)
 
 	auth.SetFiber(c, auth.Identity{
 		UserID:     mappedUser.ID,
@@ -114,6 +135,34 @@ func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, userClient *user.Clien
 	})
 	c.Locals("ticketProjectId", payload.ProjectID)
 	return attachAuthenticatedUser(c, mappedUser)
+}
+
+func resolveWSTicketUser(ctx context.Context, rdb *redis.Client, fetcher wsUserFetcher, subject string) *entity.User {
+	if fetcher == nil {
+		return &entity.User{ID: subject}
+	}
+	cacheKey := wsUserCachePrefix + subject
+	if rdb != nil {
+		if cached, err := rdb.Get(ctx, cacheKey).Bytes(); err == nil {
+			var u entity.User
+			if json.Unmarshal(cached, &u) == nil && u.ID != "" {
+				return &u
+			}
+		}
+	}
+	mapped, err := fetcher(ctx, subject)
+	if err != nil || mapped == nil {
+		if err != nil {
+			logger.Default().Debugf("Auth: failed to fetch user from Clerk: %v", err)
+		}
+		return &entity.User{ID: subject}
+	}
+	if rdb != nil {
+		if raw, err := json.Marshal(mapped); err == nil {
+			_ = rdb.Set(ctx, cacheKey, raw, wsUserCacheTTL).Err()
+		}
+	}
+	return mapped
 }
 
 func newClerkUserClient(cfg *config.Config) *user.Client {
@@ -138,21 +187,6 @@ func authenticateDevUser(c fiber.Ctx) error {
 		Email: "dev@example.com",
 	}
 	return attachAuthenticatedUser(c, devUser)
-}
-
-func fetchMappedUser(ctx context.Context, userClient *user.Client, subject string) *entity.User {
-	mapped := &entity.User{ID: subject}
-	usr, err := userClient.Get(ctx, subject)
-	if err != nil {
-		logger.Default().Debugf("Auth: failed to fetch user from Clerk: %v", err)
-		return mapped
-	}
-	payload, ok := decodeClerkUserPayload(usr)
-	if !ok {
-		return mapped
-	}
-	applyClerkUserFields(mapped, payload)
-	return mapped
 }
 
 func decodeClerkUserPayload(usr any) (clerkUserPayload, bool) {

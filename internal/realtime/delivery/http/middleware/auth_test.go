@@ -125,3 +125,43 @@ func TestRealtimeAuthMiddlewareSingleUseTicketAndReplayRejection(t *testing.T) {
 		t.Fatalf("unknown ticket status=%d err=%v", unknownRes.StatusCode, err)
 	}
 }
+
+func TestRealtimeAuthCachesMappedUserInRedis(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+
+	calls := 0
+	fetcher := func(_ context.Context, subject string) (*entity.User, error) {
+		calls++
+		return &entity.User{ID: subject, Email: "cached@example.com"}, nil
+	}
+
+	app := fiber.New()
+	app.Use(authWithRedisAndFetcher(&config.Config{DevMode: false}, rdb, fetcher))
+	app.Get("/ws/:project", func(c fiber.Ctx) error {
+		u, _ := c.Locals("user").(*entity.User)
+		return c.SendString(u.ID + ":" + u.Email)
+	})
+
+	for _, rawTicket := range []string{"ticket-one", "ticket-two"} {
+		sum := sha256.Sum256([]byte(rawTicket))
+		key := wsTicketRedisPrefix + hex.EncodeToString(sum[:])
+		payload, _ := json.Marshal(wsTicketRecord{UserID: "user-cache-1", ProjectID: "proj-42"})
+		if err := rdb.Set(context.Background(), key, payload, 30*time.Second).Err(); err != nil {
+			t.Fatal(err)
+		}
+		res, err := app.Test(httptest.NewRequest("GET", "/ws/proj-42?ticket="+rawTicket, nil))
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("ticket %s status=%d err=%v", rawTicket, res.StatusCode, err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		if string(body) != "user-cache-1:cached@example.com" {
+			t.Fatalf("body = %q, want user-cache-1:cached@example.com", body)
+		}
+	}
+
+	if calls != 1 {
+		t.Fatalf("fetcher called %d times, want 1 (Redis user cache should prevent repeat Clerk calls)", calls)
+	}
+}
