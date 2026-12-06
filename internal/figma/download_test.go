@@ -66,7 +66,6 @@ func TestDownloaderRejectsNonOKStatus(t *testing.T) {
 	}
 }
 
-// Review Focus 3: a redirect must not escape the allowlist.
 func TestDownloaderRejectsRedirectToDisallowedHost(t *testing.T) {
 	var targetHits atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

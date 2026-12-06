@@ -118,3 +118,23 @@ func TestClientTimeout(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestClientDoesNotFollowRedirectsWithToken(t *testing.T) {
+	var otherHits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		fmt.Fprint(w, `{"id":"x"}`)
+	}))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/v1/me", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(srv.URL, srv.Client())
+	if _, err := c.Me(context.Background(), "tok"); err == nil {
+		t.Fatal("expected an error for a redirect response")
+	}
+	if otherHits.Load() != 0 {
+		t.Fatalf("redirect target was hit %d times; token may have leaked", otherHits.Load())
+	}
+}

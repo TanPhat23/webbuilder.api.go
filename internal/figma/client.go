@@ -38,7 +38,11 @@ func NewClient(baseURL string, hc *http.Client) *Client {
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: hc}
+	// Never follow redirects: Go would forward X-Figma-Token to the target.
+	// A 3xx is surfaced as an unexpected-status error instead.
+	cp := *hc
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: &cp}
 }
 
 func (c *Client) Me(ctx context.Context, token string) (Me, error) {
@@ -127,7 +131,7 @@ func (c *Client) get(ctx context.Context, token, path string, query url.Values, 
 		return ErrNodeNotFound
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return ErrRateLimited
-	case resp.StatusCode >= 400:
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return fmt.Errorf("figma %s: unexpected status %d", path, resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(out); err != nil {
