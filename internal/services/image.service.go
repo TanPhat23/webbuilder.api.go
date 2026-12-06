@@ -191,6 +191,28 @@ func (s *ImageService) UploadBase64(ctx context.Context, userID string, imageDat
 	return s.persistUploadedObject(ctx, userID, imageName, bytes.NewReader(decoded), int64(len(decoded)), contentType)
 }
 
+// UploadBytes stores raw image bytes fetched server-side (e.g. Figma assets).
+// The content type comes from the magic bytes, as for uploads.
+func (s *ImageService) UploadBytes(ctx context.Context, userID string, imageName *string, data []byte) (*models.ImageUploadResponse, error) {
+	if userID == "" {
+		return nil, errors.New("userId is required")
+	}
+	if len(data) == 0 {
+		return nil, errors.New("image data is required")
+	}
+	if int64(len(data)) > maxImageUploadBytes {
+		return nil, errors.New("image exceeds maximum allowed size of 10MB")
+	}
+	if s.storage == nil {
+		return nil, errors.New("image upload service is not configured")
+	}
+	contentType, err := DetectImageContentType(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return s.persistUploadedObject(ctx, userID, imageName, bytes.NewReader(data), int64(len(data)), contentType)
+}
+
 func (s *ImageService) ListByUser(ctx context.Context, userID string) ([]models.Image, error) {
 	if userID == "" {
 		return nil, errors.New("userId is required")

@@ -75,6 +75,7 @@ type ImageServiceInterface interface {
 	Create(ctx context.Context, image models.Image) (*models.Image, error)
 	Upload(ctx context.Context, userID string, imageName *string, file multipart.File) (*models.ImageUploadResponse, error)
 	UploadBase64(ctx context.Context, userID string, imageData string, imageName *string) (*models.ImageUploadResponse, error)
+	UploadBytes(ctx context.Context, userID string, imageName *string, data []byte) (*models.ImageUploadResponse, error)
 	ListByUser(ctx context.Context, userID string) ([]models.Image, error)
 	GetByID(ctx context.Context, imageID, userID string) (*models.Image, error)
 	PublicURL(ctx context.Context, imageID string) (string, error)

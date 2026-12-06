@@ -138,6 +138,9 @@ func TestImageService_Uploads(t *testing.T) {
 		{"base64", func(ctx context.Context, s *ImageService, uid string) (*models.ImageUploadResponse, error) {
 			return s.UploadBase64(ctx, uid, pngB64, &name)
 		}},
+		{"bytes", func(ctx context.Context, s *ImageService, uid string) (*models.ImageUploadResponse, error) {
+			return s.UploadBytes(ctx, uid, &name, pngRaw)
+		}},
 	}
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
@@ -358,4 +361,15 @@ func TestImageService_Deletes(t *testing.T) {
 			t.Fatalf("deletedKeys = %v, want empty", store.deletedKeys)
 		}
 	})
+}
+
+func TestImageService_UploadBytesRejectsNonImagesAndOversize(t *testing.T) {
+	s := NewImageServiceWithBaseURL(&fkImageRepo{}, &fakeObjectStorage{}, "https://api.example.com")
+	if _, err := s.UploadBytes(context.Background(), "u", nil, []byte("<svg onload=alert(1)>")); err == nil {
+		t.Error("svg/text accepted")
+	}
+	big := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, maxImageUploadBytes)...)
+	if _, err := s.UploadBytes(context.Background(), "u", nil, big); err == nil {
+		t.Error("oversized image accepted")
+	}
 }
