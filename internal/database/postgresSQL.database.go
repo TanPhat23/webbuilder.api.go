@@ -9,9 +9,14 @@ import (
 	"gorm.io/gorm/schema"
 )
 
+// newDialector builds the Postgres dialector for dsn.
+func newDialector(dsn string) gorm.Dialector {
+	return postgres.Open(dsn)
+}
+
 func Connect() (*gorm.DB, error) {
 	dsn := os.Getenv("DATABASE_URL")
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+	db, err := gorm.Open(newDialector(dsn), &gorm.Config{
 		PrepareStmt: false,
 		NamingStrategy: schema.NamingStrategy{
 			TablePrefix:   "",
