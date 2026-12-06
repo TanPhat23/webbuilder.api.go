@@ -11,16 +11,13 @@ import (
 	"my-go-app/pkg/middleware"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
-	"time"
 
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/compress"
 	"github.com/gofiber/fiber/v3/middleware/cors"
 	"github.com/gofiber/fiber/v3/middleware/helmet"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"github.com/gofiber/fiber/v3/middleware/logger"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
@@ -76,13 +73,7 @@ func main() {
 	app.Use(requestid.New())
 	app.Use(helmet.New())
 	app.Use(cors.New(configs.CORS()))
-	app.Use(limiter.New(limiter.Config{
-		Max:        300,
-		Expiration: time.Minute,
-		Next: func(c fiber.Ctx) bool {
-			return strings.HasPrefix(c.Path(), "/ws")
-		},
-	}))
+	app.Use(newAPIRateLimiter())
 	app.Use(logger.New(configs.Logger()))
 	app.Use(compress.New(compress.Config{
 		Level: compress.LevelBestSpeed, // Fast compression for better performance
@@ -113,7 +104,10 @@ func main() {
 		<-ctx.Done()
 		_ = app.ShutdownWithContext(context.Background())
 	}()
-	if err := app.Listen(":"+port, fiber.ListenConfig{EnablePrefork: false}); err != nil {
+	if err := app.Listen(":"+port, fiber.ListenConfig{
+		EnablePrefork:   false,
+		ListenerNetwork: fiber.NetworkTCP,
+	}); err != nil {
 		log.Fatal("Server failed:", err)
 	}
 }

@@ -3,6 +3,9 @@ package configs
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -47,6 +50,59 @@ func TestFiberConfigHardeningDefaults(t *testing.T) {
 	}
 	if cfg.BodyLimit != 12*1024*1024 {
 		t.Fatalf("unexpected body limit: %d", cfg.BodyLimit)
+	}
+	if !cfg.TrustProxy || cfg.ProxyHeader != "X-Forwarded-For" {
+		t.Fatalf("expected TrustProxy with X-Forwarded-For, got TrustProxy=%v ProxyHeader=%q", cfg.TrustProxy, cfg.ProxyHeader)
+	}
+	if !cfg.TrustProxyConfig.Private || !cfg.TrustProxyConfig.Loopback || !cfg.TrustProxyConfig.LinkLocal {
+		t.Fatalf("expected private/loopback/link-local proxies to be trusted: %+v", cfg.TrustProxyConfig)
+	}
+	if len(cfg.TrustProxyConfig.Proxies) == 0 || cfg.TrustProxyConfig.Proxies[0] != "100.64.0.0/10" {
+		t.Fatalf("expected Railway CGNAT proxy range 100.64.0.0/10 in Proxies, got %v", cfg.TrustProxyConfig.Proxies)
+	}
+}
+
+func TestFiberTrustProxyResolvesForwardedIPOverTCP(t *testing.T) {
+	app := fiber.New(Fiber())
+	app.Get("/ip", func(c fiber.Ctx) error {
+		return c.SendString(c.IP())
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = app.Shutdown() }()
+	go func() { _ = app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
+
+	req, err := http.NewRequest("GET", "http://"+ln.Addr().String()+"/ip", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("X-Forwarded-For", "203.0.113.42")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("do request err=%v status=%v", err, res)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if string(body) != "203.0.113.42" {
+		t.Fatalf("expected forwarded client IP 203.0.113.42 from trusted proxy, got %q", string(body))
+	}
+
+	// app.Test uses synthetic RemoteAddr 0.0.0.0 (untrusted) and must ignore X-Forwarded-For.
+	untrusted := httptest.NewRequest("GET", "/ip", nil)
+	untrusted.Header.Set("X-Forwarded-For", "1.2.3.4")
+	res2, err := app.Test(untrusted)
+	if err != nil || res2.StatusCode != 200 {
+		t.Fatalf("status=%d err=%v", res2.StatusCode, err)
+	}
+	body2, _ := io.ReadAll(res2.Body)
+	if string(body2) == "1.2.3.4" {
+		t.Fatalf("untrusted remote IP must not be able to spoof X-Forwarded-For")
 	}
 }
 

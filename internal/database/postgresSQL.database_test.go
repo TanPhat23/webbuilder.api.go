@@ -19,3 +19,19 @@ func TestNewDialectorUsesSimpleProtocolForPoolers(t *testing.T) {
 		t.Fatalf("PreferSimpleProtocol must be set so pooled connections never hold named prepared statements")
 	}
 }
+
+func TestResolvePoolLimitsDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("DB_MAX_OPEN_CONNS", "")
+	t.Setenv("DB_MAX_IDLE_CONNS", "")
+	open, idle := resolvePoolLimits()
+	if open != defaultMaxOpenConns || idle != defaultMaxIdleConns {
+		t.Fatalf("expected defaults (%d, %d), got (%d, %d)", defaultMaxOpenConns, defaultMaxIdleConns, open, idle)
+	}
+
+	t.Setenv("DB_MAX_OPEN_CONNS", "15")
+	t.Setenv("DB_MAX_IDLE_CONNS", "20")
+	open, idle = resolvePoolLimits()
+	if open != 15 || idle != 15 {
+		t.Fatalf("expected idle clamped to maxOpen (15, 15), got (%d, %d)", open, idle)
+	}
+}
