@@ -18,7 +18,7 @@ import (
 	elementutils "my-go-app/internal/realtime/utils/element"
 )
 
-const dirtyPageKey = "dirty_pages"
+const dirtyPageKey = "dirty_pages:v2"
 
 const (
 	// seqTTL outlives the document TTL so the page sequence survives a document cache expiry.

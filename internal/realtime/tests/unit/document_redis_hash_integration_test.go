@@ -38,7 +38,7 @@ func testRedis(t *testing.T) (*redis.Client, string) {
 		for iter.Next(ctx) {
 			c.Del(ctx, iter.Val())
 		}
-		c.SRem(ctx, "dirty_pages", project+":"+testPage)
+		c.SRem(ctx, "dirty_pages:v2", project+":"+testPage)
 	})
 	return c, project
 }
