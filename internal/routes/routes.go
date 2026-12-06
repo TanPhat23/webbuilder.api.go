@@ -60,7 +60,7 @@ func Register(app *fiber.App, repos *repositories.Repositories, storage services
 	RegisterCustomElements(privateGroup, repos)
 	RegisterInvitations(privateGroup, invitationService)
 	RegisterCollaborators(privateGroup, repos, onAccessChanged)
-	RegisterElementComments(privateGroup, repos)
+	RegisterCommentThreads(privateGroup, repos, redisClient)
 	RegisterUsers(privateGroup, repos)
 	RegisterWorkflows(privateGroup, repos)
 	RegisterNotifications(privateGroup, repos)

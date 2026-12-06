@@ -195,20 +195,3 @@ type ElementEventWorkflowServiceInterface interface {
 	ListByPage(ctx context.Context, pageID string) ([]models.ElementEventWorkflow, error)
 	IsLinked(ctx context.Context, elementID, workflowID, eventName string) (bool, error)
 }
-
-type ElementCommentServiceInterface interface {
-	Create(ctx context.Context, comment *models.ElementComment) (*models.ElementComment, error)
-	GetByID(ctx context.Context, id string) (*models.ElementComment, error)
-	GetByIDForUser(ctx context.Context, id, userID string) (*models.ElementComment, error)
-	List(ctx context.Context, elementID string, filter models.ElementCommentFilter) ([]models.ElementComment, error)
-	ListForUser(ctx context.Context, elementID, userID string, filter models.ElementCommentFilter) ([]models.ElementComment, error)
-	Update(ctx context.Context, id string, userID string, updates map[string]any) (*models.ElementComment, error)
-	Delete(ctx context.Context, id string, userID string) error
-	ListByAuthor(ctx context.Context, authorID string, limit int, offset int) ([]models.ElementComment, error)
-	Count(ctx context.Context, elementID string) (int64, error)
-	ToggleResolved(ctx context.Context, id string) error
-	ToggleResolvedForUser(ctx context.Context, id, userID string) error
-	DeleteByElement(ctx context.Context, elementID string) error
-	ListByProject(ctx context.Context, projectID, userID string, limit int, offset int) ([]models.ElementComment, error)
-	CountByProject(ctx context.Context, projectID, userID string) (int64, error)
-}

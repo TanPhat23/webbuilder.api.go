@@ -96,7 +96,7 @@ func TestElementAndCustomRepositoriesRejectInvalidArgsWithoutQuerying(t *testing
 	customElements := &CustomElementRepository{db: db}
 	elementTypes := &CustomElementTypeRepository{db: db}
 	elements := &ElementRepository{db: db}
-	comments := &ElementCommentRepository{db: db}
+	comments := &CommentThreadRepository{db: db}
 
 	assertRepoValidationCases(t, fake, []repoValidationCase{
 		{"CustomElement list", "userID is required", func() error { _, err := customElements.List(ctx, "", nil); return err }},
@@ -136,18 +136,16 @@ func TestElementAndCustomRepositoriesRejectInvalidArgsWithoutQuerying(t *testing
 		{"Element delete by project", "projectID is required", func() error { return elements.DeleteByProject(ctx, "") }},
 		{"Element count by project", "projectID is required", func() error { _, err := elements.CountByProject(ctx, ""); return err }},
 		{"Element replace", "projectID is required", func() error { return elements.Replace(ctx, "", nil) }},
-		{"Comment create nil", "cannot be nil", func() error { _, err := comments.Create(ctx, nil); return err }},
-		{"Comment get", "comment id is required", func() error { _, err := comments.GetByID(ctx, ""); return err }},
-		{"Comment list", "elementId is required", func() error { _, err := comments.List(ctx, "", nil); return err }},
-		{"Comment update without id", "comment id is required", func() error { _, err := comments.Update(ctx, "", map[string]any{"a": 1}); return err }},
-		{"Comment update without changes", "no updates provided", func() error { _, err := comments.Update(ctx, "id", nil); return err }},
-		{"Comment delete", "comment id is required", func() error { return comments.Delete(ctx, "") }},
-		{"Comment by author", "authorId is required", func() error { _, err := comments.ListByAuthor(ctx, "", 1, 0); return err }},
-		{"Comment count", "elementId is required", func() error { _, err := comments.Count(ctx, ""); return err }},
-		{"Comment toggle", "comment id is required", func() error { _, err := comments.ToggleResolved(ctx, ""); return err }},
-		{"Comment delete by element", "elementId is required", func() error { return comments.DeleteByElement(ctx, "") }},
-		{"Comment by project", "projectId is required", func() error { _, err := comments.ListByProject(ctx, "", 1, 0); return err }},
-		{"Comment count by project", "projectId is required", func() error { _, err := comments.CountByProject(ctx, ""); return err }},
+		{"Comment create thread nil", "cannot be nil", func() error { _, err := comments.CreateThread(ctx, nil, nil); return err }},
+		{"Comment get thread", "thread id is required", func() error { _, err := comments.GetThreadByID(ctx, "", ); return err }},
+		{"Comment list by project", "projectId is required", func() error { _, err := comments.ListByProject(ctx, &models.CommentThreadFilter{}); return err }},
+		{"Comment update thread without id", "thread id is required", func() error { _, err := comments.UpdateThread(ctx, "", map[string]any{"a": 1}); return err }},
+		{"Comment update thread without changes", "no updates provided", func() error { _, err := comments.UpdateThread(ctx, "id", nil); return err }},
+		{"Comment delete thread", "thread id is required", func() error { return comments.SoftDeleteThread(ctx, "") }},
+		{"Comment add message nil", "cannot be nil", func() error { _, err := comments.AddMessage(ctx, nil); return err }},
+		{"Comment get message", "message id is required", func() error { _, err := comments.GetMessageByID(ctx, ""); return err }},
+		{"Comment update message", "message id is required", func() error { _, err := comments.UpdateMessage(ctx, "", "x", time.Now()); return err }},
+		{"Comment delete message", "message id is required", func() error { _, err := comments.SoftDeleteMessage(ctx, ""); return err }},
 	})
 }
 
@@ -315,7 +313,7 @@ func TestNewRepositoriesWiresEveryRepository(t *testing.T) {
 	r := NewRepositories(db)
 	checks := map[string]bool{
 		"AgentToken": r.AgentTokenRepository != nil, "Element": r.ElementRepository != nil,
-		"ElementComment": r.ElementCommentRepository != nil, "User": r.UserRepository != nil,
+		"CommentThread": r.CommentThreadRepository != nil, "User": r.UserRepository != nil,
 		"Project": r.ProjectRepository != nil, "Snapshot": r.SnapshotRepository != nil,
 		"Page": r.PageRepository != nil, "ContentType": r.ContentTypeRepository != nil,
 		"ContentField": r.ContentFieldRepository != nil, "ContentItem": r.ContentItemRepository != nil,

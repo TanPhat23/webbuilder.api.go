@@ -52,7 +52,6 @@ var (
 type Element struct {
 	Elements       []Element              `gorm:"foreignKey:ParentId;references:Id;constraint:OnDelete:Cascade" json:"-"`
 	EventWorkflows []ElementEventWorkflow `gorm:"foreignKey:ElementId;references:Id;constraint:OnDelete:Cascade" json:"-"`
-	Comments       []ElementComment       `gorm:"foreignKey:ElementId;references:Id" json:"-"`
 	Page           *Page                  `gorm:"foreignKey:PageId;references:Id;constraint:OnDelete:Cascade" json:"-"`
 	Parent         *Element               `gorm:"foreignKey:ParentId;references:Id;constraint:OnDelete:Cascade" json:"-"`
 	Id             string                 `gorm:"primaryKey;column:Id;type:varchar(255)" json:"id"`

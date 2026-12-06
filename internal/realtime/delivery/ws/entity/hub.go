@@ -14,7 +14,35 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const redisChannelPrefix = "ws:room:"
+const (
+	redisChannelPrefix        = "ws:room:"
+	redisProjectChannelPrefix = "ws:project:"
+)
+
+// ProjectRedisChannel returns the Pub/Sub channel used for project-wide broadcasts.
+func ProjectRedisChannel(projectID string) string {
+	return redisProjectChannelPrefix + projectID
+}
+
+// PublishProjectEvent publishes a server-originated message to all rooms of projectID across all WS nodes.
+func PublishProjectEvent(ctx context.Context, rdb *redis.Client, projectID, pageID string, msgType domainEntity.MessageType, payload any) error {
+	if rdb == nil || projectID == "" {
+		return nil
+	}
+	msg, err := domainEntity.NewMessage(msgType, projectID, pageID, payload)
+	if err != nil {
+		return err
+	}
+	envelope := redisEnvelope{
+		SourceServerID: "rest-api",
+		Message:        *msg,
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	return rdb.Publish(ctx, ProjectRedisChannel(projectID), raw).Err()
+}
 
 // broadcastEnqueueTimeout bounds how long localBroadcast waits for a full room queue to drain.
 const broadcastEnqueueTimeout = 2 * time.Second
@@ -267,9 +295,23 @@ func (h *Hub) localBroadcast(roomID string, msg domainEntity.Message, sender *Cl
 	}
 }
 
+func (h *Hub) localBroadcastProject(projectID string, msg domainEntity.Message, sender *Client) {
+	prefix := projectID + ":"
+	var roomIDs []string
+	h.rooms.Range(func(key, _ any) bool {
+		if rid := key.(string); rid == projectID || strings.HasPrefix(rid, prefix) {
+			roomIDs = append(roomIDs, rid)
+		}
+		return true
+	})
+	for _, rid := range roomIDs {
+		h.localBroadcast(rid, msg, sender)
+	}
+}
+
 // listenRedis subscribes to Redis and handles messages from other cluster nodes.
 func (h *Hub) listenRedis() {
-	pubsub := h.redisClient.PSubscribe(h.parentCtx, redisChannelPrefix+"*")
+	pubsub := h.redisClient.PSubscribe(h.parentCtx, redisChannelPrefix+"*", redisProjectChannelPrefix+"*")
 	defer pubsub.Close()
 
 	h.logger.Infof("Hub started Redis subscription (ServerID: %s)", serverID)
@@ -292,6 +334,12 @@ func (h *Hub) listenRedis() {
 
 			// Ignore messages published by this instance (already handled by localBroadcast)
 			if envelope.SourceServerID == serverID {
+				continue
+			}
+
+			if strings.HasPrefix(msg.Channel, redisProjectChannelPrefix) {
+				projectID := msg.Channel[len(redisProjectChannelPrefix):]
+				h.localBroadcastProject(projectID, envelope.Message, nil)
 				continue
 			}
 

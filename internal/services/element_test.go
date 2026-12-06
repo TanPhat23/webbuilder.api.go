@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"my-go-app/internal/models"
@@ -274,5 +275,12 @@ func TestElementConvertEditorElementsToProtoSkipsNil(t *testing.T) {
 	got := s.convertEditorElementsToProto([]models.EditorElement{nil, nilElem, &models.Element{Id: "k", Type: "Text"}})
 	if len(got) != 1 || got[0].Id != "k" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func isBoom(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("err = %v, want wrapping errBoom", err)
 	}
 }

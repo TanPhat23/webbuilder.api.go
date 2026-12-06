@@ -164,7 +164,6 @@ func TestWSPageWithNullOrderKeysJoinsAndSendsElements(t *testing.T) {
 	dsn, legacy := legacyRealtimeDatabase(t)
 	if err := legacy.Exec(`CREATE TABLE "Page" ("Id" text PRIMARY KEY, "ProjectId" text, "DeletedAt" timestamptz);
 		INSERT INTO "Page" ("Id", "ProjectId") VALUES ('page', 'proj');
-		CREATE TABLE "ElementComment" ("Id" text PRIMARY KEY, "ElementId" text, "DeletedAt" timestamptz);
 		CREATE TABLE "ElementEventWorkflow" ("Id" text PRIMARY KEY, "ElementId" text)`).Error; err != nil {
 		t.Fatal(err)
 	}
