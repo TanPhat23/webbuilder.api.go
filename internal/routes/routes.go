@@ -57,6 +57,7 @@ func Register(app *fiber.App, repos *repositories.Repositories, storage services
 	RegisterAgentTokens(privateGroup, repos)
 	RegisterSnapshots(privateGroup, repos)
 	RegisterImages(publicGroup, privateGroup, repos, storage)
+	RegisterFigma(privateGroup, repos, storage)
 	RegisterCustomElements(privateGroup, repos)
 	RegisterInvitations(privateGroup, invitationService)
 	RegisterCollaborators(privateGroup, repos, onAccessChanged)
