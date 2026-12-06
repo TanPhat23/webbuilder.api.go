@@ -85,6 +85,7 @@ func (c *Client) ImageFills(ctx context.Context, token, fileKey string) (map[str
 
 func (c *Client) RenderPNG(ctx context.Context, token, fileKey string, ids []string) (map[string]string, error) {
 	out := make(map[string]string, len(ids))
+	var firstErr error
 	for start := 0; start < len(ids); start += renderBatchSize {
 		end := min(start+renderBatchSize, len(ids))
 		var body struct {
@@ -92,7 +93,15 @@ func (c *Client) RenderPNG(ctx context.Context, token, fileKey string, ids []str
 		}
 		q := url.Values{"ids": {strings.Join(ids[start:end], ",")}, "format": {"png"}, "scale": {"2"}}
 		if err := c.get(ctx, token, "/v1/images/"+url.PathEscape(fileKey), q, &body); err != nil {
-			return nil, err
+			if isFatal(err) {
+				return out, err
+			}
+			// Figma often fails a single heavy batch (render timeout, 5xx).
+			// Keep going and hand back what the other batches produced.
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		for id, u := range body.Images {
 			if u != nil && *u != "" {
@@ -100,7 +109,17 @@ func (c *Client) RenderPNG(ctx context.Context, token, fileKey string, ids []str
 			}
 		}
 	}
-	return out, nil
+	return out, firstErr
+}
+
+// isFatal reports whether err should abort an import: auth, access,
+// rate-limit and timeout failures (and cancellation) apply to every call, so
+// carrying on would be pointless. ErrForbidden is included because the
+// service resolves it into token-invalid or no-access.
+func isFatal(err error) bool {
+	return errors.Is(err, ErrForbidden) || errors.Is(err, ErrTokenInvalid) || errors.Is(err, ErrNoAccess) ||
+		errors.Is(err, ErrRateLimited) || errors.Is(err, ErrTimeout) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (c *Client) get(ctx context.Context, token, path string, query url.Values, out any) error {

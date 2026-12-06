@@ -138,3 +138,30 @@ func TestClientDoesNotFollowRedirectsWithToken(t *testing.T) {
 		t.Fatalf("redirect target was hit %d times; token may have leaked", otherHits.Load())
 	}
 }
+
+func TestClientRenderPNGReturnsPartialOnBatchFailure(t *testing.T) {
+	var calls atomic.Int32
+	c := figmaServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		parts := make([]string, 0, len(ids))
+		for _, id := range ids {
+			parts = append(parts, fmt.Sprintf("%q:%q", id, "https://figma.com/r/"+id))
+		}
+		fmt.Fprintf(w, `{"images":{%s}}`, strings.Join(parts, ","))
+	})
+	ids := make([]string, 120)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("1:%d", i)
+	}
+	got, err := c.RenderPNG(context.Background(), "tok", "FILEKEY1234", ids)
+	if err == nil {
+		t.Fatal("expected the batch error to be returned")
+	}
+	if len(got) != 70 || calls.Load() != 3 {
+		t.Errorf("partial results = %d (calls %d), want 70 from batches 1 and 3", len(got), calls.Load())
+	}
+}
