@@ -47,6 +47,9 @@ func main() {
 	if err != nil {
 		log.Fatal("Failed to initialize database connection pool:", err)
 	}
+	if err := database.MigrateUp(context.Background()); err != nil {
+		log.Fatal("Failed to apply database migrations:", err)
+	}
 
 	repos := database.NewRepositories(db)
 
