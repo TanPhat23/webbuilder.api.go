@@ -15,19 +15,20 @@ import (
 )
 
 type figmaManagerStub struct {
+	status     figma.Status
 	connectErr error
 	importErr  error
 	gotImport  [3]string
 }
 
 func (s *figmaManagerStub) Status(context.Context, string) (figma.Status, error) {
-	return figma.Status{Connected: true, AccountHandle: "ada"}, nil
+	return s.status, nil
 }
 func (s *figmaManagerStub) Connect(_ context.Context, _, _ string) (figma.Status, error) {
 	if s.connectErr != nil {
 		return figma.Status{}, s.connectErr
 	}
-	return figma.Status{Connected: true, AccountHandle: "ada"}, nil
+	return figma.Status{Available: true, Connected: true, AccountHandle: "ada"}, nil
 }
 func (s *figmaManagerStub) Disconnect(context.Context, string) error { return nil }
 func (s *figmaManagerStub) Import(_ context.Context, userID, fileKey, nodeID string) (*figma.ImportResult, error) {
@@ -91,5 +92,17 @@ func TestFigmaImportPassesUserAndTarget(t *testing.T) {
 	}
 	if stub.gotImport != [3]string{"user-1", "FILEKEY1234", "1:2"} {
 		t.Fatalf("Import got %v", stub.gotImport)
+	}
+}
+
+func TestFigmaStatusReportsAvailability(t *testing.T) {
+	status, body := doJSON(t, figmaApp(&figmaManagerStub{}), "GET", "/integrations/figma", "")
+	if status != 200 || !strings.Contains(body, `"available":false`) || !strings.Contains(body, `"connected":false`) {
+		t.Fatalf("unavailable: status=%d body=%s", status, body)
+	}
+	stub := &figmaManagerStub{status: figma.Status{Available: true, Connected: true, AccountHandle: "ada"}}
+	status, body = doJSON(t, figmaApp(stub), "GET", "/integrations/figma", "")
+	if status != 200 || !strings.Contains(body, `"available":true`) || !strings.Contains(body, `"accountHandle":"ada"`) {
+		t.Fatalf("available: status=%d body=%s", status, body)
 	}
 }

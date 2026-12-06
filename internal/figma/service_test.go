@@ -31,11 +31,13 @@ func (s *fakeStore) Upsert(_ context.Context, in *models.UserIntegration) error 
 func (s *fakeStore) Delete(context.Context, string, string) error { s.row = nil; return nil }
 
 type fakeAPI struct {
-	meErr    error
-	nodes    json.RawMessage
-	nodesErr error
-	fills    map[string]string
-	renders  map[string]string
+	meErr     error
+	nodes     json.RawMessage
+	nodesErr  error
+	fills     map[string]string
+	renders   map[string]string
+	fillsErr  error
+	renderErr error
 }
 
 func (a *fakeAPI) Me(context.Context, string) (Me, error) {
@@ -45,9 +47,12 @@ func (a *fakeAPI) Nodes(context.Context, string, string, string) (json.RawMessag
 	return a.nodes, a.nodesErr
 }
 func (a *fakeAPI) ImageFills(context.Context, string, string) (map[string]string, error) {
-	return a.fills, nil
+	return a.fills, a.fillsErr
 }
 func (a *fakeAPI) RenderPNG(_ context.Context, _, _ string, ids []string) (map[string]string, error) {
+	if a.renderErr != nil {
+		return nil, a.renderErr
+	}
 	out := map[string]string{}
 	for _, id := range ids {
 		if u, ok := a.renders[id]; ok {
@@ -212,5 +217,88 @@ func TestDisconnect(t *testing.T) {
 	connected(t, s)
 	if err := s.Disconnect(context.Background(), "u1"); err != nil || store.row != nil {
 		t.Fatalf("Disconnect: %v, row=%v", err, store.row)
+	}
+}
+
+func TestImportSurvivesNonFatalAssetErrors(t *testing.T) {
+	raw, _ := loadFixture(t, "icons.json")
+	for name, api := range map[string]*fakeAPI{
+		"render": {nodes: raw, fills: map[string]string{"abc123": "https://s3-alpha.figma.com/fill-abc"}, renderErr: errors.New("figma /v1/images: unexpected status 400")},
+		"fills":  {nodes: raw, fillsErr: errors.New("figma: unexpected status 500"), renders: map[string]string{"2:1": "https://figma.com/r/star"}},
+	} {
+		s := newTestService(t, api, &fakeStore{})
+		connected(t, s)
+		res, err := s.Import(context.Background(), "u1", "FILEKEY1234", "1:1")
+		if err != nil {
+			t.Fatalf("%s: err = %v, want success with warning", name, err)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "could not be imported") {
+			t.Errorf("%s: Warnings = %v", name, res.Warnings)
+		}
+		if len(res.Assets) == 0 {
+			t.Errorf("%s: successful asset calls were discarded", name)
+		}
+	}
+}
+
+func TestImportStillFailsOnFatalAssetErrors(t *testing.T) {
+	raw, _ := loadFixture(t, "icons.json")
+	for _, fatal := range []error{ErrTokenInvalid, ErrRateLimited, ErrTimeout, ErrNoAccess} {
+		for _, api := range []*fakeAPI{
+			{nodes: raw, renderErr: fatal, fills: map[string]string{}},
+			{nodes: raw, fillsErr: fatal},
+		} {
+			s := newTestService(t, api, &fakeStore{})
+			connected(t, s)
+			if _, err := s.Import(context.Background(), "u1", "FILEKEY1234", "1:1"); !errors.Is(err, fatal) {
+				t.Errorf("err = %v, want %v", err, fatal)
+			}
+		}
+	}
+	api := &fakeAPI{nodes: raw, renderErr: context.Canceled}
+	s := newTestService(t, api, &fakeStore{})
+	connected(t, s)
+	if _, err := s.Import(context.Background(), "u1", "FILEKEY1234", "1:1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancel: err = %v", err)
+	}
+}
+
+func TestImportRejectsNonContainerRoot(t *testing.T) {
+	for _, typ := range []string{"CANVAS", "TEXT", "VECTOR", "RECTANGLE", "DOCUMENT", ""} {
+		api := &fakeAPI{nodes: json.RawMessage(`{"id":"1:2","type":"` + typ + `","children":[]}`)}
+		s := newTestService(t, api, &fakeStore{})
+		connected(t, s)
+		if _, err := s.Import(context.Background(), "u1", "FILEKEY1234", "1:2"); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("type %q: err = %v, want bad request", typ, err)
+		}
+	}
+	for _, typ := range []string{"FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE", "GROUP", "SECTION"} {
+		api := &fakeAPI{nodes: json.RawMessage(`{"id":"1:2","type":"` + typ + `","children":[]}`)}
+		s := newTestService(t, api, &fakeStore{})
+		connected(t, s)
+		if _, err := s.Import(context.Background(), "u1", "FILEKEY1234", "1:2"); err != nil {
+			t.Errorf("type %q: err = %v", typ, err)
+		}
+	}
+}
+
+func TestStatusAvailability(t *testing.T) {
+	noKey := NewService(&fakeStore{}, nil, &fakeAPI{}, &fakeUploader{}, fakeDownload)
+	st, err := noKey.Status(context.Background(), "u1")
+	if err != nil || st.Available || st.Connected {
+		t.Errorf("no key: st=%+v err=%v", st, err)
+	}
+	s := newTestService(t, &fakeAPI{}, &fakeStore{})
+	st, err = s.Status(context.Background(), "u1")
+	if err != nil || !st.Available || st.Connected {
+		t.Errorf("key, not connected: st=%+v err=%v", st, err)
+	}
+	connected(t, s)
+	st, err = s.Status(context.Background(), "u1")
+	if err != nil || !st.Available || !st.Connected || st.AccountHandle != "ada" {
+		t.Errorf("connected: st=%+v err=%v", st, err)
+	}
+	if b, _ := json.Marshal(st); !strings.Contains(string(b), `"available":true`) {
+		t.Errorf("json = %s", b)
 	}
 }

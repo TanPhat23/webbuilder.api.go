@@ -18,6 +18,11 @@ import (
 
 const Provider = "figma"
 
+// containerTypes are the node types that can be imported as a design root.
+var containerTypes = map[string]bool{
+	"FRAME": true, "COMPONENT": true, "COMPONENT_SET": true, "INSTANCE": true, "GROUP": true, "SECTION": true,
+}
+
 var (
 	fileKeyPattern = regexp.MustCompile(`^[A-Za-z0-9]{10,128}$`)
 	nodeIDPattern  = regexp.MustCompile(`^I?\d+:\d+(;\d+:\d+)*$`)
@@ -50,6 +55,9 @@ type Limits struct {
 var DefaultLimits = Limits{MaxNodes: 2000, MaxAssets: 60, Concurrency: 4, ImportTimeout: 60 * time.Second}
 
 type Status struct {
+	// Available is false when INTEGRATION_ENCRYPTION_KEY is missing; the
+	// editor hides the feature instead of offering a Connect that would 503.
+	Available     bool   `json:"available"`
 	Connected     bool   `json:"connected"`
 	AccountHandle string `json:"accountHandle,omitempty"`
 }
@@ -75,11 +83,17 @@ func NewService(store Store, box *SecretBox, api API, images ImageUploader, down
 }
 
 func (s *Service) Status(ctx context.Context, userID string) (Status, error) {
+	if s.box == nil {
+		return Status{}, nil
+	}
 	row, err := s.store.Get(ctx, userID, Provider)
-	if err != nil || row == nil {
+	if err != nil {
 		return Status{}, err
 	}
-	st := Status{Connected: true}
+	if row == nil {
+		return Status{Available: true}, nil
+	}
+	st := Status{Available: true, Connected: true}
 	if row.AccountHandle != nil {
 		st.AccountHandle = *row.AccountHandle
 	}
@@ -114,7 +128,7 @@ func (s *Service) Connect(ctx context.Context, userID, token string) (Status, er
 	if err := s.store.Upsert(ctx, row); err != nil {
 		return Status{}, err
 	}
-	return Status{Connected: true, AccountHandle: handle}, nil
+	return Status{Available: true, Connected: true, AccountHandle: handle}, nil
 }
 
 func (s *Service) Disconnect(ctx context.Context, userID string) error {
@@ -143,6 +157,9 @@ func (s *Service) Import(ctx context.Context, userID, fileKey, nodeID string) (*
 	if err := json.Unmarshal(doc, &root); err != nil {
 		return nil, fmt.Errorf("decode figma document: %w", err)
 	}
+	if !containerTypes[root.Type] {
+		return nil, ErrBadRequest
+	}
 	walk := Walk(root)
 	if walk.NodeCount > s.limits.MaxNodes {
 		return nil, ErrTooLarge
@@ -156,7 +173,9 @@ func (s *Service) Import(ctx context.Context, userID, fileKey, nodeID string) (*
 	if len(walk.ImageRefs) > 0 {
 		fills, err := s.api.ImageFills(ctx, token, fileKey)
 		if err != nil {
-			return nil, s.classify(ctx, token, err)
+			if fatal := s.fatalAssetError(ctx, token, err, "image fills"); fatal != nil {
+				return nil, fatal
+			}
 		}
 		for _, ref := range walk.ImageRefs {
 			if u := fills[ref]; u != "" {
@@ -167,7 +186,9 @@ func (s *Service) Import(ctx context.Context, userID, fileKey, nodeID string) (*
 	if len(walk.VectorIDs) > 0 {
 		renders, err := s.api.RenderPNG(ctx, token, fileKey, walk.VectorIDs)
 		if err != nil {
-			return nil, s.classify(ctx, token, err)
+			if fatal := s.fatalAssetError(ctx, token, err, "vector renders"); fatal != nil {
+				return nil, fatal
+			}
 		}
 		for _, id := range walk.VectorIDs {
 			if u := renders[id]; u != "" {
@@ -202,6 +223,18 @@ func (s *Service) token(ctx context.Context, userID string) (string, error) {
 		return "", ErrTokenInvalid
 	}
 	return string(plain), nil
+}
+
+// fatalAssetError returns the error that must abort the import, or nil when
+// the failure only costs some images (they surface via the warning count).
+func (s *Service) fatalAssetError(ctx context.Context, token string, err error, what string) error {
+	err = s.classify(ctx, token, err)
+	if errors.Is(err, ErrTokenInvalid) || errors.Is(err, ErrNoAccess) || errors.Is(err, ErrRateLimited) ||
+		errors.Is(err, ErrTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	slog.Warn("figma asset lookup failed; continuing without it", slog.String("step", what), slog.String("error", err.Error()))
+	return nil
 }
 
 // classify turns Figma's ambiguous 403 into token-invalid or no-access.
