@@ -60,8 +60,8 @@ type Element struct {
 	ParentId       *string                `gorm:"column:ParentId;type:varchar(255);index" json:"parentId,omitempty"`
 	Name           *string                `gorm:"column:Name;type:varchar(255)" json:"name,omitempty"`
 	Content        *string                `gorm:"column:Content;type:text" json:"content,omitempty"`
-	Href           *string                `gorm:"column:Href;type:varchar(255)" json:"href,omitempty"`
-	Src            *string                `gorm:"column:Src;type:varchar(255)" json:"src,omitempty"`
+	Href           *string                `gorm:"column:Href;type:text" json:"href,omitempty"`
+	Src            *string                `gorm:"column:Src;type:text" json:"src,omitempty"`
 	TailwindStyles *string                `gorm:"column:TailwindStyles;type:varchar(255)" json:"tailwindStyles,omitempty"`
 	Styles         json.RawMessage        `gorm:"column:Styles;type:jsonb" json:"styles,omitempty"`
 	Settings       *json.RawMessage       `gorm:"column:Settings;type:jsonb" json:"settings,omitempty"`

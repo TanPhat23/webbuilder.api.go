@@ -1,0 +1,11 @@
+-- +goose Up
+ALTER TABLE public."Element"
+    ALTER COLUMN "Src" TYPE TEXT,
+    ALTER COLUMN "Href" TYPE TEXT,
+    ALTER COLUMN "Content" TYPE TEXT;
+
+-- +goose Down
+ALTER TABLE public."Element"
+    ALTER COLUMN "Src" TYPE VARCHAR(2048),
+    ALTER COLUMN "Href" TYPE VARCHAR(2048),
+    ALTER COLUMN "Content" TYPE VARCHAR(2048);

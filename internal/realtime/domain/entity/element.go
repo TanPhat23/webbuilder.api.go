@@ -4,9 +4,9 @@ type Element struct {
 	ID             string         `json:"id" gorm:"primaryKey;column:Id" validate:"omitempty,uuid"`
 	Name           *string        `json:"name,omitempty" gorm:"column:Name;type:varchar(255)"`
 	Type           string         `json:"type" gorm:"column:Type;type:varchar(32)" validate:"required"`
-	Content        *string        `json:"content,omitempty" gorm:"column:Content;type:varchar(2048)"`
-	Href           *string        `json:"href,omitempty" gorm:"column:Href;type:varchar(2048)"`
-	Src            *string        `json:"src,omitempty" gorm:"column:Src;type:varchar(2048)"`
+	Content        *string        `json:"content,omitempty" gorm:"column:Content;type:text"`
+	Href           *string        `json:"href,omitempty" gorm:"column:Href;type:text"`
+	Src            *string        `json:"src,omitempty" gorm:"column:Src;type:text"`
 	Styles         map[string]any `json:"styles" gorm:"column:Styles;serializer:json;type:jsonb"`
 	Settings       map[string]any `json:"settings,omitempty" gorm:"column:Settings;serializer:json;type:jsonb"`
 	TailwindStyles *string        `json:"tailwindStyles,omitempty" gorm:"column:TailwindStyles;type:text"`
