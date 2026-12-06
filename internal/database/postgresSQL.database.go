@@ -9,9 +9,12 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// newDialector builds the Postgres dialector for dsn.
+// newDialector builds the Postgres dialector for dsn. It uses the simple
+// protocol because DATABASE_URL points at a transaction-mode pooler
+// (PgBouncer), where pgx's named prepared statements collide across
+// pooled server connections.
 func newDialector(dsn string) gorm.Dialector {
-	return postgres.Open(dsn)
+	return postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
 }
 
 func Connect() (*gorm.DB, error) {
