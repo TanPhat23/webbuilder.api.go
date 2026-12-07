@@ -24,7 +24,7 @@ func TestElementGetters(t *testing.T) {
 
 func TestElementTypePredicates(t *testing.T) {
 	cms := []string{"CMSContentList", "CMSContentItem", "CMSContentGrid"}
-	containers := append([]string{"Section", "Frame", "Carousel", "List", "Select", "Form", "DataLoader", "Table", "Nav", "Header", "Footer", "Article", "Aside", "Link", "Button"}, cms...)
+	containers := append([]string{"Section", "Frame", "Carousel", "List", "Select", "Form", "DataLoader", "Table", "Nav", "Header", "Footer", "Article", "Aside", "Link", "Button", "Dialog"}, cms...)
 	preds := map[string]struct {
 		fn   func(*Element) bool
 		want []string

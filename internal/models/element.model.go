@@ -24,6 +24,7 @@ var (
 		"Aside":   true,
 		"Link":    true,
 		"Button":  true,
+		"Dialog":  true,
 	}
 
 	cmsTypes = map[string]bool{
