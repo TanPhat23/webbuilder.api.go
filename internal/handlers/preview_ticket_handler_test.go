@@ -60,11 +60,24 @@ type previewContentTypeRepoStub struct {
 	err error
 }
 
-func (s *previewContentTypeRepoStub) GetByID(_ context.Context, _ string) (*models.ContentType, error) {
+func (s *previewContentTypeRepoStub) GetByID(_ context.Context, id string) (*models.ContentType, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
+	if s.ct != nil && s.ct.Id != id {
+		return nil, repositories.ErrContentTypeNotFound
+	}
 	return s.ct, nil
+}
+
+func (s *previewContentTypeRepoStub) ListByProject(_ context.Context, projectID string) ([]models.ContentType, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.ct == nil || s.ct.ProjectId == nil || *s.ct.ProjectId != projectID {
+		return nil, nil
+	}
+	return []models.ContentType{*s.ct}, nil
 }
 
 type previewContentItemRepoStub struct {
@@ -107,6 +120,7 @@ func newTestPreviewApp(t *testing.T, rdb *redis.Client, secret string, proj *pre
 	read.Get("/pages", h.ListPages)
 	read.Get("/elements", h.ListElements)
 	read.Get("/cms/:contentTypeId", h.ListCMSItems)
+	read.Get("/cms/:contentTypeId/schema", h.GetCMSSchema)
 	read.Get("/cms/:contentTypeId/item/*", h.GetCMSItemBySlug)
 
 	return app
@@ -338,5 +352,69 @@ func TestPreviewTicket_FailsClosedWithoutSecretOrRedis(t *testing.T) {
 	}
 	if mintRes.StatusCode != fiber.StatusServiceUnavailable {
 		t.Fatalf("missing redis status = %d, want 503", mintRes.StatusCode)
+	}
+}
+
+func TestPreviewTicket_CollectionBySlugOffsetAndSchema(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+
+	projID := "proj-1"
+	item := func(id, title string) models.ContentItem {
+		return models.ContentItem{Id: id, ContentTypeId: "ct-1", Slug: id, Title: title}
+	}
+	app := newTestPreviewApp(
+		t,
+		rdb,
+		"sec",
+		&previewProjectServiceStub{project: &models.Project{ID: projID, Name: "Draft"}},
+		&previewElementServiceStub{},
+		&previewContentTypeRepoStub{ct: &models.ContentType{
+			Id: "ct-1", Slug: "products", Name: "Products", ProjectId: &projID,
+			Fields: []models.ContentField{{Name: "price", Type: "number", Required: true}, {Name: "title", Type: "text"}},
+		}},
+		&previewContentItemRepoStub{items: []models.ContentItem{item("a", "A"), item("b", "B"), item("c", "C")}},
+	)
+	token := "valid-preview-token"
+	payload, _ := json.Marshal(previewSessionPayload{UserID: "user-1", ProjectID: projID})
+	if err := rdb.Set(context.Background(), previewSessionPrefix+hashTokenHex(token), payload, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) (int, []byte) {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("X-Preview-Token", token)
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, body
+	}
+
+	status, body := get("/api/v1/preview/proj-1/cms/products?sortBy=title&sortOrder=asc&offset=1&limit=1")
+	if status != fiber.StatusOK {
+		t.Fatalf("list by slug status = %d (body=%s)", status, body)
+	}
+	var listed []map[string]any
+	if err := json.Unmarshal(body, &listed); err != nil || len(listed) != 1 || listed[0]["title"] != "B" {
+		t.Fatalf("offset=1 limit=1 by title = %s, want only B", body)
+	}
+
+	status, body = get("/api/v1/preview/proj-1/cms/products/schema")
+	if status != fiber.StatusOK {
+		t.Fatalf("schema status = %d (body=%s)", status, body)
+	}
+	var schema CollectionSchema
+	if err := json.Unmarshal(body, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if schema.ID != "ct-1" || schema.Slug != "products" || len(schema.Fields) != 2 || schema.Fields[0] != (CollectionSchemaField{Name: "price", Type: "number", Required: true}) {
+		t.Fatalf("unexpected schema: %+v", schema)
+	}
+
+	if status, _ := get("/api/v1/preview/proj-1/cms/missing"); status != fiber.StatusNotFound {
+		t.Fatalf("unknown collection status = %d, want 404", status)
 	}
 }

@@ -36,5 +36,6 @@ func RegisterPreviewTickets(publicGroup, privateGroup fiber.Router, repos *repos
 	previewRead.Get("/pages", previewHandler.ListPages)
 	previewRead.Get("/elements", previewHandler.ListElements)
 	previewRead.Get("/cms/:contentTypeId", previewHandler.ListCMSItems)
+	previewRead.Get("/cms/:contentTypeId/schema", previewHandler.GetCMSSchema)
 	previewRead.Get("/cms/:contentTypeId/item/*", previewHandler.GetCMSItemBySlug)
 }

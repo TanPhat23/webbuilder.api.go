@@ -27,6 +27,7 @@ func RegisterContent(publicGroup, privateGroup fiber.Router, repos *repositories
 
 	publicGroup.Get("/public/content", contentItemHandler.ListPublic)
 	publicGroup.Get("/public/content/:contentTypeId/*", contentItemHandler.GetPublicBySlug)
+	publicGroup.Get("/public/projects/:projectId/collections/:collection/schema", handlers.NewPublicCollectionSchemaHandler(repos.ContentTypeRepository).Get)
 	publicGroup.Get("/public/projects/:projectId/collections/:collection/items", publicCollectionHandler.ListPublicItems)
 	publicGroup.Get("/public/projects/:projectId/collections/:collection/items/*", publicCollectionHandler.GetPublicItem)
 	publicGroup.Post("/public/projects/:projectId/collections/:collection/items", publicCollectionHandler.SubmitPublicItem)
