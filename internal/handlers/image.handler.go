@@ -138,6 +138,7 @@ func (h *ImageHandler) ServePublic(c fiber.Ctx) error {
 		return utils.SendError(c, fiber.StatusInternalServerError, "Failed to resolve image URL", err)
 	}
 
+	c.Set("Cross-Origin-Resource-Policy", "cross-origin")
 	c.Set("Cache-Control", "private, max-age=240")
 	return c.Redirect().Status(fiber.StatusFound).To(targetURL)
 }

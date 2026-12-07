@@ -22,6 +22,7 @@ var (
 		"Footer":  true,
 		"Article": true,
 		"Aside":   true,
+		"Link":    true,
 	}
 
 	cmsTypes = map[string]bool{
