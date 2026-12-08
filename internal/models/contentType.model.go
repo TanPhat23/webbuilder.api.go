@@ -17,8 +17,11 @@ type ContentType struct {
 	ProjectId        *string `gorm:"column:ProjectId;type:varchar(255);index" json:"projectId,omitempty"`
 	Name             string  `gorm:"column:Name;type:varchar(255);not null" json:"name"`
 	Slug             string  `gorm:"column:Slug;type:varchar(255);not null" json:"slug"`
-	Description      *string `gorm:"column:Description;type:text" json:"description,omitempty"`
-	PublicRead         bool        `gorm:"column:PublicRead;not null;default:true" json:"publicRead"`
+	Description        *string              `gorm:"column:Description;type:text" json:"description,omitempty"`
+	Kind               CollectionKind       `gorm:"column:Kind;type:varchar(32);not null;default:'collection'" json:"kind"`
+	SlugField          *string              `gorm:"column:SlugField;type:varchar(255)" json:"slugField,omitempty"`
+	AccessPolicy       *ContentAccessPolicy `gorm:"column:AccessPolicy;type:jsonb" json:"accessPolicy,omitempty"`
+	PublicRead         bool                 `gorm:"column:PublicRead;not null;default:true" json:"publicRead"`
 	PublicCreate       bool        `gorm:"column:PublicCreate;not null;default:false" json:"publicCreate"`
 	DefaultPublished   bool        `gorm:"column:DefaultPublished;not null;default:false" json:"defaultPublished"`
 	RateLimitPerMin    int         `gorm:"column:RateLimitPerMin;not null;default:30" json:"rateLimitPerMin"`

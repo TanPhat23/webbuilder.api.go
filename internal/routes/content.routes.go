@@ -44,11 +44,13 @@ func RegisterContent(publicGroup, privateGroup fiber.Router, repos *repositories
 
 	// Fields and items nested under a content type (the shape the web UI calls).
 	privateGroup.Post("/content-types/:contentTypeId/fields", contentFieldHandler.Create)
+	privateGroup.Patch("/content-types/:contentTypeId/fields/reorder", contentFieldHandler.Reorder)
 	privateGroup.Get("/content-types/:contentTypeId/fields", contentFieldHandler.ListByContentType)
 	privateGroup.Get("/content-types/:contentTypeId/fields/:fieldId", contentFieldHandler.GetByID)
 	privateGroup.Patch("/content-types/:contentTypeId/fields/:fieldId", contentFieldHandler.Update)
 	privateGroup.Delete("/content-types/:contentTypeId/fields/:fieldId", contentFieldHandler.Delete)
 	privateGroup.Post("/content-types/:contentTypeId/items", contentItemHandler.Create)
+	privateGroup.Post("/content-types/:contentTypeId/items/bulk", contentItemHandler.Bulk)
 	privateGroup.Get("/content-types/:contentTypeId/items", contentItemHandler.ListByContentType)
 	privateGroup.Get("/content-types/:contentTypeId/items/:itemId", contentItemHandler.GetByID)
 	privateGroup.Patch("/content-types/:contentTypeId/items/:itemId", contentItemHandler.Update)

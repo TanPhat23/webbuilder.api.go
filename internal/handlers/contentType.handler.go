@@ -98,11 +98,22 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
 	}
 
+	kind, err := models.NormalizeCollectionKind("")
+	if req.Kind != nil {
+		kind, err = models.NormalizeCollectionKind(*req.Kind)
+		if err != nil {
+			return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
+		}
+	}
+
 	contentType := &models.ContentType{
 		ProjectId:          projectID,
 		Name:               req.Name,
 		Slug:               slug,
 		Description:        req.Description,
+		Kind:               kind,
+		SlugField:          req.SlugField,
+		AccessPolicy:       req.AccessPolicy,
 		PublicRead:         publicRead,
 		PublicCreate:       publicCreate,
 		DefaultPublished:   defaultPublished,
@@ -112,6 +123,9 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 		OwnerScoped:        req.OwnerScoped != nil && *req.OwnerScoped,
 		AllowedReadRoles:   readRoles,
 		AllowedCreateRoles: createRoles,
+	}
+	if contentType.AccessPolicy != nil {
+		contentType.SyncLegacyFlagsFromPolicy()
 	}
 
 	created, err := h.contentTypeService.CreateForUser(c.RequestCtx(), contentType, userID)
@@ -134,7 +148,7 @@ func (h *ContentTypeHandler) Update(c fiber.Ctx) error {
 		return err
 	}
 
-	if req.Name == nil && req.Slug == nil && req.Description == nil && req.PublicRead == nil && req.PublicCreate == nil && req.DefaultPublished == nil && req.RateLimitPerMin == nil && req.AuthRead == nil && req.AuthCreate == nil && req.OwnerScoped == nil && req.AllowedReadRoles == nil && req.AllowedCreateRoles == nil {
+	if req.Name == nil && req.Slug == nil && req.Description == nil && req.Kind == nil && req.SlugField == nil && req.AccessPolicy == nil && req.PublicRead == nil && req.PublicCreate == nil && req.DefaultPublished == nil && req.RateLimitPerMin == nil && req.AuthRead == nil && req.AuthCreate == nil && req.OwnerScoped == nil && req.AllowedReadRoles == nil && req.AllowedCreateRoles == nil {
 		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": "At least one field must be updated"})
 	}
 
@@ -147,6 +161,28 @@ func (h *ContentTypeHandler) Update(c fiber.Ctx) error {
 	}
 	if req.Description != nil {
 		updates["description"] = req.Description
+	}
+	if req.Kind != nil {
+		kind, kindErr := models.NormalizeCollectionKind(*req.Kind)
+		if kindErr != nil {
+			return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": kindErr.Error()})
+		}
+		updates["kind"] = kind
+	}
+	if req.SlugField != nil {
+		updates["slugField"] = req.SlugField
+	}
+	if req.AccessPolicy != nil {
+		tmp := &models.ContentType{AccessPolicy: req.AccessPolicy}
+		tmp.SyncLegacyFlagsFromPolicy()
+		updates["accessPolicy"] = *req.AccessPolicy
+		updates["publicRead"] = tmp.PublicRead
+		updates["authRead"] = tmp.AuthRead
+		updates["allowedReadRoles"] = tmp.AllowedReadRoles
+		updates["publicCreate"] = tmp.PublicCreate
+		updates["authCreate"] = tmp.AuthCreate
+		updates["allowedCreateRoles"] = tmp.AllowedCreateRoles
+		updates["ownerScoped"] = tmp.OwnerScoped
 	}
 	if req.PublicRead != nil {
 		updates["publicRead"] = *req.PublicRead
