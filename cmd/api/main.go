@@ -74,6 +74,7 @@ func main() {
 	app := fiber.New(configs.Fiber())
 	app.Use(recover.New())
 	app.Use(requestid.New())
+	app.Use(middleware.ServerTiming())
 	app.Use(helmet.New())
 	app.Use(cors.New(configs.CORS()))
 	app.Use(newAPIRateLimiter())
