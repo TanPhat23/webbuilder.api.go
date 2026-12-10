@@ -400,3 +400,25 @@ schemas.
 5. Do app users need to be queryable as a table (a profile table keyed by site user id), and who owns
    that mapping?
 6. Do we need regional data placement (for example data kept in Vietnam)?
+
+## 14. Payments with payOS (research, December 2026)
+
+Read from payOS's own pages (payos.vn/docs, the API reference, the signature and webhook pages, the FAQ and the developer program). Nothing here has been tried against a real payOS account.
+
+What is documented:
+
+- A payment link is `POST https://api-merchant.payos.vn/v2/payment-requests` with the headers `x-client-id` and `x-api-key`. Required body fields: integer `orderCode`, integer `amount`, `description`, `returnUrl`, `cancelUrl` and a `signature`. The request signature is HMAC-SHA256 (hex) with the channel's checksum key over `amount=..&cancelUrl=..&description=..&orderCode=..&returnUrl=..`.
+- A webhook carries a `signature`: HMAC-SHA256 with the checksum key over the `data` object, keys sorted alphabetically, joined as `key=value` with `&`, null and undefined as empty strings. The server answers 2xx to acknowledge. The two sample signatures on the webhook page and the signature page differ for the same data, so check against the official SDK before trusting either.
+- The only currency is VND, paid by Napas bank transfer (VietQR). No cards, wallets or foreign currencies were found.
+- There is no refund endpoint. Cancel only works on unpaid links. Refunds are the merchant's own bank transfer.
+- No fee schedule is published on the pages read. Errors mention "packages", so plans exist.
+
+What this means for the design:
+
+- **One payOS channel per shop owner.** Each integration has its own client id, API key and checksum key, and the webhook URL is set per channel. No sub-merchant or marketplace model is documented, and the `x-partner-code` is affiliate attribution only. The platform therefore stores each owner's three credentials (encrypted, like the existing integration keys) and must not pool payments into one platform account without confirming the model with payOS.
+- **Prices must be computed on the server.** An order's total and its `orderCode` are made by a server action that reads product prices from the app database, never from the page. This is the server-actions work that does not exist yet.
+- **The webhook is the source of truth for "paid".** The `returnUrl` page only displays; marking an order paid happens in the webhook handler after the signature checks out, using a constant-time comparison, and matching amount and order code against the stored order. Payment status must be settable only by that handler, not by a visitor or by staff through the open mutation route (today `orders.status` is staff-writable, which is fine for shipping, not for marking paid).
+- **Replay and duplicates:** the docs state no timestamp or retry rules, so the handler must be idempotent on `orderCode`.
+- **Shop owners need to know:** VND only, bank transfer only, refunds are manual, and fees were not found.
+
+Open: confirm the fee plans, whether a platform may hold many merchants' channels under one partner agreement, and the right `orderCode` range, by asking payOS directly or by opening a test channel.
