@@ -7,6 +7,7 @@ import (
 	"my-go-app/internal/models"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
 )
@@ -199,6 +200,10 @@ func (r *ContentTypeRepository) Create(ctx context.Context, ct *models.ContentTy
 	err = gorm.G[models.ContentType](r.db).Create(ctx, ct)
 
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrContentTypeDuplicate
+		}
 		return nil, fmt.Errorf("failed to create content type: %w", err)
 	}
 
@@ -214,46 +219,57 @@ func (r *ContentTypeRepository) Update(ctx context.Context, id string, updates m
 		return nil, errors.New("no updates provided")
 	}
 
-	// Check if content type exists
-	count, err := gorm.G[models.ContentType](r.db).
-		Where("\"Id\" = ?", id).
-		Count(ctx, "*")
-
+	existing, err := r.GetByID(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check content type existence: %w", err)
-	}
-
-	if count == 0 {
-		return nil, ErrContentTypeNotFound
+		return nil, err
 	}
 
 	normalizeUpdateColumns(updates)
 
-	// If updating name, check for duplicates
 	if newName, ok := updates["Name"].(string); ok {
-		existingCount, err := gorm.G[models.ContentType](r.db).
-			Where("\"Name\" = ? AND \"Id\" != ?", newName, id).
-			Count(ctx, "*")
-
+		q := gorm.G[models.ContentType](r.db).Where(`"Name" = ? AND "Id" != ?`, newName, id)
+		if existing.ProjectId != nil && *existing.ProjectId != "" {
+			q = q.Where(`"ProjectId" = ?`, *existing.ProjectId)
+		} else {
+			q = q.Where(`"ProjectId" IS NULL`)
+		}
+		existingCount, err := q.Count(ctx, "*")
 		if err != nil {
 			return nil, fmt.Errorf("failed to check name uniqueness: %w", err)
 		}
-
 		if existingCount > 0 {
 			return nil, ErrContentTypeDuplicate
 		}
 	}
 
-	// Always update the UpdatedAt timestamp
+	if newSlug, ok := updates["Slug"].(string); ok {
+		q := gorm.G[models.ContentType](r.db).Where(`"Slug" = ? AND "Id" != ?`, newSlug, id)
+		if existing.ProjectId != nil && *existing.ProjectId != "" {
+			q = q.Where(`"ProjectId" = ?`, *existing.ProjectId)
+		} else {
+			q = q.Where(`"ProjectId" IS NULL`)
+		}
+		slugCount, err := q.Count(ctx, "*")
+		if err != nil {
+			return nil, fmt.Errorf("failed to check slug uniqueness: %w", err)
+		}
+		if slugCount > 0 {
+			return nil, ErrContentTypeDuplicate
+		}
+	}
+
 	updates["UpdatedAt"] = time.Now()
 
-	// Perform update
 	err = r.db.WithContext(ctx).
 		Model(&models.ContentType{}).
 		Where("\"Id\" = ?", id).
 		Updates(updates).Error
 
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrContentTypeDuplicate
+		}
 		return nil, fmt.Errorf("failed to update content type: %w", err)
 	}
 

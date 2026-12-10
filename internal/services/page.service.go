@@ -23,19 +23,19 @@ func NewPageService(
 	}
 }
 
-// ListByProject lists a project's pages. userID is the signed-in caller,
-// or "" on the public route, where only published projects are readable.
+// ListByProject lists a project's pages. Only project members receive component ("cp") pages.
 func (s *PageService) ListByProject(ctx context.Context, projectID, userID string) ([]models.Page, error) {
 	if projectID == "" {
 		return nil, errors.New("projectId is required")
 	}
 
-	if err := ensureProjectVisible(ctx, s.projectRepo, projectID, userID); err != nil {
+	isMember, err := resolveProjectVisibility(ctx, s.projectRepo, projectID, userID)
+	if err != nil {
 		return nil, err
 	}
 
 	pages, err := s.pageRepo.ListByProject(ctx, projectID)
-	if err != nil || userID != "" {
+	if err != nil || isMember {
 		return pages, err
 	}
 

@@ -17,6 +17,8 @@ import (
 	"my-go-app/pkg/utils"
 )
 
+const maxPublicSubmitBodyBytes = 1 << 20
+
 type PublicCollectionHandler struct {
 	service     *services.PublicCollectionService
 	projectRepo repositories.ProjectRepositoryInterface
@@ -58,6 +60,42 @@ func (h *PublicCollectionHandler) resolveSiteVisitor(c fiber.Ctx, projectID stri
 	return nil
 }
 
+func respondPublicCollectionError(
+	c fiber.Ctx,
+	err error,
+	authRequiredMsg, forbiddenMsg, notFoundMsg, fallbackMsg string,
+) error {
+	if errors.Is(err, services.ErrCollectionAuthRequired) {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": authRequiredMsg})
+	}
+	if errors.Is(err, services.ErrCollectionForbidden) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": forbiddenMsg})
+	}
+	if errors.Is(err, services.ErrCollectionPublicCreateDisabled) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Public submissions are disabled for this collection"})
+	}
+	if errors.Is(err, services.ErrCollectionRateLimited) {
+		c.Set("Retry-After", "60")
+		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "Too many submissions, please try again later"})
+	}
+	var valErr *services.ValidationError
+	if errors.As(err, &valErr) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error":  "validation_failed",
+			"fields": valErr.Fields,
+		})
+	}
+	if errors.Is(err, repositories.ErrContentItemDuplicate) {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "An item with this slug already exists"})
+	}
+	if errors.Is(err, repositories.ErrContentTypeNotFound) ||
+		errors.Is(err, repositories.ErrContentItemNotFound) ||
+		errors.Is(err, services.ErrCollectionPublicReadDisabled) {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": notFoundMsg})
+	}
+	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": fallbackMsg})
+}
+
 func (h *PublicCollectionHandler) ListPublicItems(c fiber.Ctx) error {
 	projectID := c.Params("projectId")
 	collection := c.Params("collection")
@@ -76,16 +114,7 @@ func (h *PublicCollectionHandler) ListPublicItems(c fiber.Ctx) error {
 
 	page, err := h.service.ListItemsForVisitor(c.RequestCtx(), projectID, collection, limit, offset, sortBy, sortOrder, visitor)
 	if err != nil {
-		if errors.Is(err, services.ErrCollectionAuthRequired) {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Authentication required"})
-		}
-		if errors.Is(err, services.ErrCollectionForbidden) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient role for this collection"})
-		}
-		if errors.Is(err, repositories.ErrContentTypeNotFound) || errors.Is(err, services.ErrCollectionPublicReadDisabled) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Collection not found"})
-		}
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve collection items"})
+		return respondPublicCollectionError(c, err, "Authentication required", "Insufficient role for this collection", "Collection not found", "Failed to retrieve collection items")
 	}
 	return utils.SendJSON(c, fiber.StatusOK, page)
 }
@@ -105,16 +134,7 @@ func (h *PublicCollectionHandler) GetPublicItem(c fiber.Ctx) error {
 	visitor := h.resolveSiteVisitor(c, projectID)
 	item, err := h.service.GetItemForVisitor(c.RequestCtx(), projectID, collection, slug, visitor)
 	if err != nil {
-		if errors.Is(err, services.ErrCollectionAuthRequired) {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Authentication required"})
-		}
-		if errors.Is(err, services.ErrCollectionForbidden) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient role for this collection"})
-		}
-		if errors.Is(err, repositories.ErrContentTypeNotFound) || errors.Is(err, repositories.ErrContentItemNotFound) || errors.Is(err, services.ErrCollectionPublicReadDisabled) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Item not found"})
-		}
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve collection item"})
+		return respondPublicCollectionError(c, err, "Authentication required", "Insufficient role for this collection", "Item not found", "Failed to retrieve collection item")
 	}
 	return utils.SendJSON(c, fiber.StatusOK, item)
 }
@@ -126,6 +146,10 @@ func (h *PublicCollectionHandler) SubmitPublicItem(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "projectId and collection are required"})
 	}
 
+	if len(c.Body()) > maxPublicSubmitBodyBytes {
+		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": "Request body exceeds maximum allowed size"})
+	}
+
 	var payload map[string]any
 	if err := json.Unmarshal(c.Body(), &payload); err != nil || payload == nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Request body must be a JSON object"})
@@ -134,30 +158,7 @@ func (h *PublicCollectionHandler) SubmitPublicItem(c fiber.Ctx) error {
 	visitor := h.resolveSiteVisitor(c, projectID)
 	result, err := h.service.SubmitItemForVisitor(c.RequestCtx(), projectID, collection, c.IP(), payload, visitor)
 	if err != nil {
-		if errors.Is(err, repositories.ErrContentTypeNotFound) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Collection not found"})
-		}
-		if errors.Is(err, services.ErrCollectionAuthRequired) {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Please sign in to submit this form"})
-		}
-		if errors.Is(err, services.ErrCollectionForbidden) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Insufficient role to submit to this collection"})
-		}
-		if errors.Is(err, services.ErrCollectionPublicCreateDisabled) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Public submissions are disabled for this collection"})
-		}
-		if errors.Is(err, services.ErrCollectionRateLimited) {
-			c.Set("Retry-After", "60")
-			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "Too many submissions, please try again later"})
-		}
-		var valErr *services.ValidationError
-		if errors.As(err, &valErr) {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"error":  "validation_failed",
-				"fields": valErr.Fields,
-			})
-		}
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to submit form"})
+		return respondPublicCollectionError(c, err, "Please sign in to submit this form", "Insufficient role to submit to this collection", "Collection not found", "Failed to submit form")
 	}
 
 	return utils.SendJSON(c, fiber.StatusCreated, result)
@@ -174,16 +175,7 @@ func (h *PublicCollectionHandler) DeletePublicItem(c fiber.Ctx) error {
 	visitor := h.resolveSiteVisitor(c, projectID)
 	err := h.service.DeleteItemForVisitor(c.RequestCtx(), projectID, collection, itemID, visitor)
 	if err != nil {
-		if errors.Is(err, services.ErrCollectionAuthRequired) {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Authentication required"})
-		}
-		if errors.Is(err, services.ErrCollectionForbidden) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Deleting items is disabled for this collection"})
-		}
-		if errors.Is(err, repositories.ErrContentTypeNotFound) || errors.Is(err, repositories.ErrContentItemNotFound) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Item not found"})
-		}
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to delete item"})
+		return respondPublicCollectionError(c, err, "Authentication required", "Deleting items is disabled for this collection", "Item not found", "Failed to delete item")
 	}
 	return c.SendStatus(fiber.StatusNoContent)
 }

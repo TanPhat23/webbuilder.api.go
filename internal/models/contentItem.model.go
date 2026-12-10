@@ -5,8 +5,8 @@ type ContentItem struct {
 	ContentType *ContentType        `gorm:"foreignKey:ContentTypeId;references:Id" json:"contentType,omitempty"`
 
 	Id            string `gorm:"primaryKey;column:Id;type:varchar(255)" json:"id"`
-	ContentTypeId string `gorm:"column:ContentTypeId;type:varchar(255);not null" json:"contentTypeId"`
-	Slug          string `gorm:"column:Slug;type:varchar(255);unique;not null" json:"slug"`
+	ContentTypeId string `gorm:"column:ContentTypeId;type:varchar(255);uniqueIndex:idx_contentitem_contenttype_slug;not null" json:"contentTypeId"`
+	Slug          string `gorm:"column:Slug;type:varchar(255);uniqueIndex:idx_contentitem_contenttype_slug;not null" json:"slug"`
 	Title         string `gorm:"column:Title;type:varchar(255);not null" json:"title"`
 
 	Published  bool    `gorm:"column:Published;not null;default:false" json:"published"`

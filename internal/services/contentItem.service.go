@@ -122,7 +122,7 @@ func (s *ContentItemService) GetBySlug(ctx context.Context, contentTypeID, slug 
 			}
 			return nil, err
 		}
-		if ct == nil || !ct.PublicRead || ct.ProjectId == nil || *ct.ProjectId == "" {
+		if ct == nil || !ct.PublicRead || ct.OwnerScoped || ct.ProjectId == nil || *ct.ProjectId == "" {
 			return nil, repositories.ErrContentItemNotFound
 		}
 		proj, err := s.projectRepo.GetPublicByID(ctx, *ct.ProjectId)

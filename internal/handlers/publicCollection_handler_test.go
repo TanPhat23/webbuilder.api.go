@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -15,6 +16,18 @@ import (
 	"my-go-app/internal/services"
 	"my-go-app/internal/siteauth"
 )
+
+type stubPubProjRepo struct {
+	repositories.ProjectRepositoryInterface
+	project *models.Project
+}
+
+func (s *stubPubProjRepo) GetPublicByID(_ context.Context, id string) (*models.Project, error) {
+	if s.project == nil || s.project.ID != id {
+		return nil, repositories.ErrProjectNotFound
+	}
+	return s.project, nil
+}
 
 type stubPubCTRepo struct {
 	repositories.ContentTypeRepositoryInterface
@@ -38,14 +51,22 @@ func (s *stubPubItemRepo) ListPublic(_ context.Context, _ string, _ int, _, _ st
 	return s.items, nil
 }
 
-func (s *stubPubItemRepo) ListScopedPublic(_ context.Context, _ string, _ int, _, _, siteUserID string) ([]models.ContentItem, error) {
+func (s *stubPubItemRepo) ListScopedPublic(_ context.Context, _ string, limit, offset int, _, _, siteUserID string) ([]models.ContentItem, int, error) {
 	var out []models.ContentItem
 	for _, it := range s.items {
 		if siteUserID == "" || (it.SiteUserId != nil && *it.SiteUserId == siteUserID) {
 			out = append(out, it)
 		}
 	}
-	return out, nil
+	total := len(out)
+	if offset >= len(out) {
+		return []models.ContentItem{}, total, nil
+	}
+	out = out[offset:]
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, total, nil
 }
 
 func (s *stubPubItemRepo) GetBySlug(_ context.Context, _ string, slug string) (*models.ContentItem, error) {
@@ -285,9 +306,122 @@ func TestPublicCollection_AuthRoleAndOwnerScoping(t *testing.T) {
 
 	// 5. Visitor A deletes their own item -> 204
 	reqDelA := httptest.NewRequest(fiber.MethodDelete, "/api/v1/public/projects/proj_1/collections/member-notes/items/"+createdID, nil)
+	reqDelA.Header.Set("Content-Type", "application/json")
 	reqDelA.Header.Set(siteauth.HeaderSiteUserAssertion, sign("user-a", []string{"member"}))
 	resp, _ = app.Test(reqDelA)
 	if resp.StatusCode != fiber.StatusNoContent {
 		t.Fatalf("expected 204 when user-a deletes own item, got %d", resp.StatusCode)
 	}
+}
+
+func TestPublicCollection_SupabaseTokenFallbackAndFailClosed(t *testing.T) {
+	supabaseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/v1/user" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer sb-vip-jwt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           "sb-u1",
+				"app_metadata": map[string]any{"roles": []string{"vip"}},
+			})
+		case "Bearer sb-spoofed-jwt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":            "sb-u2",
+				"user_metadata": map[string]any{"role": "vip"},
+			})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer supabaseSrv.Close()
+
+	authCfgBytes := json.RawMessage(`{"provider":"supabase","supabaseUrl":"` + supabaseSrv.URL + `","supabaseAnonKey":"sb_publishable_123"}`)
+	projID := "proj_1"
+	ct := &models.ContentType{
+		Id:               "ct_vip",
+		ProjectId:        &projID,
+		Name:             "VIP Perks",
+		Slug:             "vip-perks",
+		PublicRead:       false,
+		AuthRead:         true,
+		AllowedReadRoles: models.StringSlice{"vip"},
+	}
+	itemRepo := &stubPubItemRepo{
+		items: []models.ContentItem{
+			{Id: "it_1", ContentTypeId: "ct_vip", Slug: "perk-1", Title: "Lounge Pass", Published: true},
+		},
+	}
+	svc := services.NewPublicCollectionService(&stubPubCTRepo{ct: ct}, itemRepo)
+	h := NewPublicCollectionHandler(svc).WithProjectRepo(&stubPubProjRepo{
+		project: &models.Project{ID: projID, Published: true, AuthConfig: &authCfgBytes},
+	})
+	h.httpClient = supabaseSrv.Client()
+
+	app := fiber.New()
+	app.Get("/api/v1/public/projects/:projectId/collections/:collection/items", h.ListPublicItems)
+
+	reqSpoofRole := httptest.NewRequest(fiber.MethodGet, "/api/v1/public/projects/proj_1/collections/vip-perks/items", nil)
+	reqSpoofRole.Header.Set(siteauth.HeaderSiteAuthToken, "sb-spoofed-jwt")
+	resp, err := app.Test(reqSpoofRole)
+	if err != nil || resp.StatusCode != fiber.StatusForbidden {
+		t.Fatalf("expected 403 for user_metadata spoofed role, got %d err=%v", resp.StatusCode, err)
+	}
+
+	reqVIP := httptest.NewRequest(fiber.MethodGet, "/api/v1/public/projects/proj_1/collections/vip-perks/items", nil)
+	reqVIP.Header.Set(siteauth.HeaderSiteAuthToken, "sb-vip-jwt")
+	resp, err = app.Test(reqVIP)
+	if err != nil || resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("expected 200 for verified VIP token, got %d err=%v", resp.StatusCode, err)
+	}
+
+	t.Setenv("SITE_AUTH_INTERNAL_SECRET", "")
+	t.Setenv("PREVIEW_INTERNAL_SECRET", "")
+	reqNoSecret := httptest.NewRequest(fiber.MethodGet, "/api/v1/public/projects/proj_1/collections/vip-perks/items", nil)
+	reqNoSecret.Header.Set(siteauth.HeaderSiteUserAssertion, "any.token")
+	resp, err = app.Test(reqNoSecret)
+	if err != nil || resp.StatusCode != fiber.StatusUnauthorized {
+		t.Fatalf("expected 401 when internal assertion secret is unset, got %d err=%v", resp.StatusCode, err)
+	}
+}
+
+func TestPublicCollection_BodyLimitAndDuplicateSlug(t *testing.T) {
+	projID := "proj_1"
+	ct := &models.ContentType{
+		Id: "ct_1", ProjectId: &projID, Name: "Posts", Slug: "posts",
+		PublicCreate: true, RateLimitPerMin: 10,
+	}
+	itemRepo := &stubPubItemRepo{}
+	svc := services.NewPublicCollectionService(&stubPubCTRepo{ct: ct}, itemRepo)
+	h := NewPublicCollectionHandler(svc)
+	app := fiber.New(fiber.Config{BodyLimit: 2 * 1024 * 1024})
+	app.Post("/api/v1/public/projects/:projectId/collections/:collection/items", h.SubmitPublicItem)
+
+	oversized := `{"note":"` + string(bytes.Repeat([]byte("a"), maxPublicSubmitBodyBytes+16)) + `"}`
+	reqBig := httptest.NewRequest(fiber.MethodPost, "/api/v1/public/projects/proj_1/collections/posts/items", bytes.NewBufferString(oversized))
+	reqBig.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(reqBig)
+	if err != nil || resp.StatusCode != fiber.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized submit body, got %d err=%v", resp.StatusCode, err)
+	}
+
+	dupSvc := services.NewPublicCollectionService(&stubPubCTRepo{ct: ct}, &dupSlugPubItemRepo{stubPubItemRepo: itemRepo})
+	dupH := NewPublicCollectionHandler(dupSvc)
+	dupApp := fiber.New()
+	dupApp.Post("/api/v1/public/projects/:projectId/collections/:collection/items", dupH.SubmitPublicItem)
+	reqDup := httptest.NewRequest(fiber.MethodPost, "/api/v1/public/projects/proj_1/collections/posts/items", bytes.NewBufferString(`{"slug":"taken"}`))
+	reqDup.Header.Set("Content-Type", "application/json")
+	resp, err = dupApp.Test(reqDup)
+	if err != nil || resp.StatusCode != fiber.StatusConflict {
+		t.Fatalf("expected 409 for duplicate slug, got %d err=%v", resp.StatusCode, err)
+	}
+}
+
+type dupSlugPubItemRepo struct {
+	*stubPubItemRepo
+}
+
+func (d *dupSlugPubItemRepo) Create(_ context.Context, _ *models.ContentItem, _ []models.ContentFieldValue) (*models.ContentItem, error) {
+	return nil, repositories.ErrContentItemDuplicate
 }

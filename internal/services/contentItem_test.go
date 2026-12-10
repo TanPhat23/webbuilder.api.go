@@ -229,6 +229,20 @@ func TestContentItemGetBySlugPublicIsolation(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects owner-scoped content type even when PublicRead is true", func(t *testing.T) {
+		ciRepo := &fkContentItemRepo{}
+		ctRepo := &fkContentTypeRepo{
+			OnGetByID: func(context.Context, string) (*models.ContentType, error) {
+				return &models.ContentType{Id: "ct1", ProjectId: &projID, PublicRead: true, OwnerScoped: true}, nil
+			},
+		}
+		s := NewContentItemService(ciRepo).WithAuth(ctRepo, &fkProjectRepo{})
+		_, err := s.GetBySlug(ctx, "ct1", "hello")
+		if !errors.Is(err, repositories.ErrContentItemNotFound) {
+			t.Fatalf("expected ErrContentItemNotFound for owner-scoped collection, got %v", err)
+		}
+	})
+
 	t.Run("allows public content type on published project", func(t *testing.T) {
 		ciRepo := &fkContentItemRepo{
 			OnGetBySlug: func(_ context.Context, ct, sl string) (*models.ContentItem, error) {

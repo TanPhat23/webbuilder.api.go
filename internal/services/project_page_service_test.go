@@ -474,6 +474,13 @@ func TestPageServiceGetPagesByProjectID(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
+	t.Run("signed-in non-collaborators do not get component pages on published projects", func(t *testing.T) {
+		got, err := newPageSvc(pages(), publishedProject()).ListByProject(ctx, "p1", "stranger")
+		wantNoErr(t, err)
+		if len(got) != 2 || got[0].Id != "a" || got[1].Id != "c" {
+			t.Fatalf("non-member received component page: %+v", got)
+		}
+	})
 	t.Run("unpublished project is hidden", func(t *testing.T) {
 		projects := &fkProjectRepo{OnGetPublicByID: func(context.Context, string) (*models.Project, error) { return nil, nil }}
 		pr := pages()
