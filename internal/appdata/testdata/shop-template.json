@@ -1,0 +1,318 @@
+{
+  "tables": [
+    {
+      "id": "5548a6ae421f602c0a5e2a33725932c1",
+      "name": "categories",
+      "label": "Categories",
+      "columns": [
+        {
+          "id": "2bfaa451b5f88a38be5aa078358ff7fa",
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "unique": true,
+          "config": {
+            "maxLength": 80
+          }
+        },
+        {
+          "id": "873f5872e460be5fcedde20aa58381e2",
+          "name": "slug",
+          "type": "text",
+          "nullable": false,
+          "unique": true,
+          "config": {
+            "maxLength": 80
+          }
+        },
+        {
+          "id": "506ec32b755049e760e3b213a625ef9a",
+          "name": "image",
+          "type": "file",
+          "nullable": true
+        }
+      ],
+      "access": {
+        "read": {
+          "mode": "public"
+        },
+        "create": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "update": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "delete": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        }
+      }
+    },
+    {
+      "id": "722af629175f77ca1b263e50969dd36a",
+      "name": "products",
+      "label": "Products",
+      "columns": [
+        {
+          "id": "7f9b447057fe32424ed250fa438e3707",
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "config": {
+            "maxLength": 120
+          }
+        },
+        {
+          "id": "760b0bf517926b06d34aaf5bf029ce11",
+          "name": "slug",
+          "type": "text",
+          "nullable": false,
+          "unique": true,
+          "config": {
+            "maxLength": 120
+          }
+        },
+        {
+          "id": "40124b1b8640763c6a18725955389425",
+          "name": "description",
+          "type": "longtext",
+          "nullable": true
+        },
+        {
+          "id": "1f1ba07a2a7b9343e94f321fc0040a7d",
+          "name": "price",
+          "type": "money",
+          "nullable": false,
+          "default": 0,
+          "config": {
+            "currency": "VND"
+          }
+        },
+        {
+          "id": "f35ff9ba549810fdb5fe8f9e05e42f15",
+          "name": "compare_at_price",
+          "type": "money",
+          "nullable": true,
+          "config": {
+            "currency": "VND"
+          }
+        },
+        {
+          "id": "a8d7bf9197b0f8af0b946c4fa7f75f73",
+          "name": "image",
+          "type": "file",
+          "nullable": true
+        },
+        {
+          "id": "b9f35f5fc6b11d252e02c1b64093d514",
+          "name": "category",
+          "type": "relation",
+          "nullable": true,
+          "config": {
+            "onDelete": "set_null",
+            "target": "5548a6ae421f602c0a5e2a33725932c1"
+          }
+        },
+        {
+          "id": "97b5ea5cdbcbbb95ae3a79c944ca4845",
+          "name": "stock",
+          "type": "int",
+          "nullable": false,
+          "default": 0
+        }
+      ],
+      "access": {
+        "read": {
+          "mode": "public"
+        },
+        "create": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "update": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "delete": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        }
+      }
+    },
+    {
+      "id": "6475827cf8f8da51cb27d94219789882",
+      "name": "orders",
+      "label": "Orders",
+      "columns": [
+        {
+          "id": "56d404266e52a82e08ce890058c7897d",
+          "name": "customer_name",
+          "type": "text",
+          "nullable": false,
+          "config": {
+            "maxLength": 120
+          }
+        },
+        {
+          "id": "30bad0200e5066cb66ff7aea02d5e553",
+          "name": "email",
+          "type": "text",
+          "nullable": false,
+          "config": {
+            "maxLength": 200
+          }
+        },
+        {
+          "id": "40165eb3f3c1a006358b7eee68d579f7",
+          "name": "phone",
+          "type": "text",
+          "nullable": true,
+          "config": {
+            "maxLength": 40
+          }
+        },
+        {
+          "id": "91f27a389ac9086003b43aea955ca232",
+          "name": "shipping_address",
+          "type": "longtext",
+          "nullable": false
+        },
+        {
+          "id": "5b61efb597deb2be76071b9fa5ae0ac0",
+          "name": "status",
+          "type": "enum",
+          "nullable": false,
+          "default": "pending",
+          "config": {
+            "enumValues": [
+              "pending",
+              "paid",
+              "shipped",
+              "delivered",
+              "cancelled"
+            ]
+          }
+        },
+        {
+          "id": "b4411052f08ecf99d39579414a376237",
+          "name": "total",
+          "type": "money",
+          "nullable": false,
+          "default": 0,
+          "config": {
+            "currency": "VND"
+          }
+        },
+        {
+          "id": "a4e9666ffdcf9e81e7b2972f281d876d",
+          "name": "note",
+          "type": "longtext",
+          "nullable": true
+        }
+      ],
+      "access": {
+        "read": {
+          "mode": "owner_or_roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "create": {
+          "mode": "authenticated"
+        },
+        "update": {
+          "mode": "roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "delete": {
+          "mode": "none"
+        }
+      }
+    },
+    {
+      "id": "e9d8690c53cc0b748a46bac3d78aea6e",
+      "name": "order_items",
+      "label": "Order items",
+      "columns": [
+        {
+          "id": "ede18df34de84687ee932276d135ee8e",
+          "name": "order_id",
+          "type": "relation",
+          "nullable": false,
+          "config": {
+            "onDelete": "cascade",
+            "target": "6475827cf8f8da51cb27d94219789882"
+          }
+        },
+        {
+          "id": "f2a47f52f99dbf894e1d87414f0a97ea",
+          "name": "product_id",
+          "type": "relation",
+          "nullable": true,
+          "config": {
+            "onDelete": "set_null",
+            "target": "722af629175f77ca1b263e50969dd36a"
+          }
+        },
+        {
+          "id": "0f73752df8fcc9a0226ec54b42257fbf",
+          "name": "product_name",
+          "type": "text",
+          "nullable": false,
+          "config": {
+            "maxLength": 120
+          }
+        },
+        {
+          "id": "cd43e17b5132403be0bcebc38ff2e275",
+          "name": "unit_price",
+          "type": "money",
+          "nullable": false,
+          "config": {
+            "currency": "VND"
+          }
+        },
+        {
+          "id": "53ca94e60b7177b95f8f5185730f13c2",
+          "name": "quantity",
+          "type": "int",
+          "nullable": false,
+          "default": 1
+        }
+      ],
+      "access": {
+        "read": {
+          "mode": "owner_or_roles",
+          "roles": [
+            "admin"
+          ]
+        },
+        "create": {
+          "mode": "authenticated"
+        },
+        "update": {
+          "mode": "none"
+        },
+        "delete": {
+          "mode": "none"
+        }
+      }
+    }
+  ]
+}
