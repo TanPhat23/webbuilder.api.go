@@ -95,6 +95,10 @@ func (m *Migrator) EnsureMeta(ctx context.Context) error {
 		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('appdata:ensure-meta'))`).Error; err != nil {
 			return err
 		}
+		login, err := quoteLogin(m.LoginRole)
+		if err != nil {
+			return err
+		}
 		for _, stmt := range []string{
 			`CREATE SCHEMA IF NOT EXISTS ` + metaSchema,
 			`CREATE TABLE IF NOT EXISTS ` + metaSchema + `.apps (
@@ -110,6 +114,9 @@ func (m *Migrator) EnsureMeta(ctx context.Context) error {
 				checksum   text NOT NULL,
 				applied_at timestamptz NOT NULL DEFAULT now(),
 				PRIMARY KEY (project_id, version))`,
+			// The pooled API login reads schemas to compile queries. App roles get nothing here.
+			`GRANT USAGE ON SCHEMA ` + metaSchema + ` TO ` + login,
+			`GRANT SELECT ON ` + metaSchema + `.apps TO ` + login,
 		} {
 			if err := tx.Exec(stmt).Error; err != nil {
 				return fmt.Errorf("appdata: ensure meta: %w", err)

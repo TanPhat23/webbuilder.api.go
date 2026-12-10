@@ -100,7 +100,8 @@ func (d *differ) run() ([]Step, error) {
 	for i := range d.want.Tables {
 		w := &d.want.Tables[i]
 		if d.cur.tableByID(w.ID) == nil {
-			d.add(Step{Class: ClassSafe, Kind: "create_table", Description: "Create table " + w.Name, SQL: w.createTable(d.schema)})
+			d.add(Step{Class: ClassSafe, Kind: "create_table", Description: "Create table " + w.Name,
+				SQL: append(w.createTable(d.schema), w.policyStatements(d.schema, w.Access, d.schema)...)})
 		}
 	}
 	// 3. Changes to existing tables.
@@ -192,6 +193,10 @@ func (d *differ) alterTable(c, w *Table) error {
 			d.add(Step{Class: ClassSafe, Kind: "drop_index", Description: "Drop an index on " + w.Name,
 				SQL: []string{fmt.Sprintf("DROP INDEX IF EXISTS %s.%s", ident(d.schema), ident(ix.indexName()))}})
 		}
+	}
+	if !c.Access.equal(w.Access) {
+		d.add(Step{Class: ClassSafe, Kind: "set_access", Description: "Change who can read and write " + w.Name,
+			SQL: w.policyStatements(d.schema, w.Access, d.schema)})
 	}
 	// Column renames before anything that refers to the new name.
 	for i := range w.Columns {

@@ -84,6 +84,7 @@ type Table struct {
 	Label   string   `json:"label,omitempty"`
 	Columns []Column `json:"columns"`
 	Indexes []Index  `json:"indexes,omitempty"`
+	Access  Access   `json:"access"`
 }
 
 // Schema is the desired (or stored) shape of one app's data.
@@ -166,6 +167,9 @@ func (t *Table) validate(tables map[string]*Table, claim func(id, what string) e
 	}
 	if len(t.Columns) > MaxColumnsPerTable {
 		return invalid("table %q: at most %d columns", t.Name, MaxColumnsPerTable)
+	}
+	if err := t.Access.validate(); err != nil {
+		return invalid("table %q access: %v", t.Name, err)
 	}
 	byID := map[string]*Column{}
 	names := map[string]bool{}

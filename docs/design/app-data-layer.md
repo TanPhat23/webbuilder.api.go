@@ -269,6 +269,24 @@ exports and for moving an app between shards. The 7-day `_trash_` window covers 
 
 Phases after this: server actions and the payment interface, then bring-your-own database (D9).
 
+### M2 results
+
+`access.go` (rules and policy generation), `query.go` (structured queries), `mutate.go` (insert, update,
+delete and the runners).
+
+- Access modes are compiled to row-level security policies per operation. `none` is not "no policy": it is
+  a policy that admits builders only, because with no policy at all row-level security would also lock out
+  the people who build the app. The zero `Access` therefore opens nothing. Changing a table's access is a
+  safe step that drops and recreates its four policies in the same transaction as the rest of the change.
+- Queries are structured (table, select, filter tree, sort, limit, expand, count), never SQL. Every table
+  and column name is resolved against the stored schema, every value is coerced to its column's type, and
+  values travel only as parameters. Limits: 1000 rows per page, filters nest 8 deep with at most 50
+  conditions, 100 values in an `in`. `contains`/`starts_with`/`ends_with` escape `%`, `_` and `\`.
+  Pages are ordered by the requested sort and then `id`, so they do not overlap.
+- Mutations never accept `id`, timestamps or `owner_id` from the client; `owner_id` is taken from the
+  session. An update or delete without a filter is refused. A row another user owns is not an error: it is
+  simply not visible, so the statement affects zero rows.
+
 ### M1 results
 
 Code: `schema.go` (model and validation), `sqlgen.go`, `diff.go` (steps and risk classes), `apply.go`
