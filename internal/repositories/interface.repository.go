@@ -348,6 +348,13 @@ type AgentTokenRepositoryInterface interface {
 	Touch(ctx context.Context, id string, at time.Time) error
 }
 
+// UserIntegrationRepositoryInterface stores per-user third-party credentials.
+type UserIntegrationRepositoryInterface interface {
+	Get(ctx context.Context, userID, provider string) (*models.UserIntegration, error)
+	Upsert(ctx context.Context, in *models.UserIntegration) error
+	Delete(ctx context.Context, userID, provider string) error
+}
+
 // WebhookRepositoryInterface stores project webhooks and delivery logs.
 type WebhookRepositoryInterface interface {
 	Create(ctx context.Context, webhook *models.ProjectWebhook) (*models.ProjectWebhook, error)
@@ -365,6 +372,7 @@ type WebhookRepositoryInterface interface {
 
 type Repositories struct {
 	AgentTokenRepository           AgentTokenRepositoryInterface
+	UserIntegrationRepository      UserIntegrationRepositoryInterface
 	WebhookRepository              WebhookRepositoryInterface
 	NotificationRepository         NotificationRepositoryInterface
 	ElementRepository              ElementRepositoryInterface
@@ -389,6 +397,7 @@ type Repositories struct {
 func NewRepositories(db *gorm.DB) *Repositories {
 	return &Repositories{
 		AgentTokenRepository:           NewAgentTokenRepository(db),
+		UserIntegrationRepository:      NewUserIntegrationRepository(db),
 		WebhookRepository:              NewWebhookRepository(db),
 		ElementRepository:              NewElementRepository(db),
 		CommentThreadRepository:        NewCommentThreadRepository(db),
