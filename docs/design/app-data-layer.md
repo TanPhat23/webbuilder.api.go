@@ -173,23 +173,33 @@ existing tables into metadata, treats migrations as opt-in, stores credentials w
 and must handle SSRF (an allowlist, no private ranges), read-only roles by default, and connection
 limits. The interface exists from the start so nothing else needs to change later.
 
-## 4. Metadata model (platform database)
+## 4. Metadata model
 
-| Table | Key columns |
+Changed from the first draft: the desired schema and the migration ledger live **in the app database**, in
+an `appmeta` schema that no app role can see, not in the platform database. PostgreSQL DDL is transactional,
+so a schema change and its ledger entry commit or roll back together, and moving an app to another host
+moves its metadata with it. The platform database keeps only the project-to-data-source mapping
+(`AppDataSource`: project, shard, kind, and for an external source an encrypted connection secret).
+
+| Object (in `appmeta`) | Columns |
 |---|---|
-| `AppDataSource` | `ProjectId`, `ShardId`, `Kind` (hosted or external), `SchemaName`, `RoleName`, encrypted connection secret (external only) |
-| `AppTable` | `Id`, `ProjectId`, `Name` (slug), `Label`, `Access` (four-operation policy), `SoftDelete` |
-| `AppColumn` | `TableId`, `Name`, `Label`, `Type`, `Nullable`, `Default`, `Unique`, `Position`, `Config` (enum values, relation target, precision) |
-| `AppIndex` | `TableId`, columns, `Unique` |
-| `AppSchemaMigration` | `ProjectId`, `Version`, `Steps` (SQL), `Checksum`, `AppliedAt`, `Class` |
+| `apps` | `project_id` (key), `schema` (JSON document of every table, column, index and relation), `version`, `updated_at` |
+| `migrations` | `project_id`, `version`, `class`, `steps` (the SQL actually run), `checksum`, `applied_at` |
 
-Every generated table gets `id uuid primary key default gen_random_uuid()`, `created_at`,
-`updated_at`, and an optional `owner_id text`.
+The schema document gives every table, column and index a stable 32-hex ID, so a rename can be told apart
+from a drop plus an add, and generated constraint and index names (`uq_`, `fk_`, `ck_`, `ix_` plus the ID)
+do not change when something is renamed.
 
-Column types: `text`, `longtext`, `int`, `bigint`, `decimal(p,s)`, `money` (stored as `bigint` minor
-units plus a currency column), `bool`, `date`, `timestamptz`, `uuid`, `json`, `enum`, `file` (a
-reference to stored media), and `relation` (a foreign key, one-to-many; many-to-many via a generated
-join table).
+Every generated table gets `id uuid primary key default gen_random_uuid()`, `created_at`, `updated_at` and
+`owner_id text`, which user columns cannot redefine, and starts with row-level security enabled and **no
+policy**, so a new table is private until access rules are generated for it.
+
+Column types: `text` (optional max length), `longtext`, `int`, `bigint`, `decimal(p,s)`, `money` (`bigint`
+minor units, with the currency fixed per column in its config), `bool`, `date`, `timestamptz`, `uuid`,
+`json`, `enum` (text plus a CHECK, so changing the values never needs a type migration), `file` (a text
+reference to stored media), and `relation` (a `uuid` foreign key to another table's `id`, with
+restrict, cascade or set-null on delete, and an automatic index on the key). Many-to-many is a user-made
+join table with two relations.
 
 ## 5. API surface (sketch)
 
@@ -258,6 +268,35 @@ exports and for moving an app between shards. The 7-day `_trash_` window covers 
   on M1 to M3, as the proof that the layer is enough.
 
 Phases after this: server actions and the payment interface, then bring-your-own database (D9).
+
+### M1 results
+
+Code: `schema.go` (model and validation), `sqlgen.go`, `diff.go` (steps and risk classes), `apply.go`
+(`Migrator`: `Plan`, `Apply`, `PurgeTrash`). Everything that touches the database goes through GORM
+(`*gorm.DB`), like the rest of the service, using `Exec` and `Raw` for the generated SQL, because user-defined
+tables cannot be GORM models. Each call runs on a session with GORM's logger off: its default logger prints
+statements with their parameter values on errors, which would put visitors' data in the logs
+(`TestFailedStatementsAreNotLogged` fails if that is switched back on).
+
+- `Plan` is a real dry run: it applies every step inside a transaction and rolls it back, so the pre-checks
+  and the affected-row counts of destructive steps reflect the actual data.
+- Classes: **safe** (new objects, renames, loosening), **guarded** (pre-check against the data first, or a
+  table rewrite: required column without default, `NOT NULL`, unique, tighter enum or length, int to bigint),
+  **destructive** (drop column or table: moved to `_trash_<unix>_<name>`, constraints and indexes dropped,
+  data kept, requires `ConfirmDestructive`, purged by `PurgeTrash` after the trash period).
+- Unsupported edits (changing a type other than int to bigint or text to longtext, narrowing a decimal,
+  changing a currency or a relation's target) are rejected with `ErrUnsupportedChange` instead of guessed.
+- Concurrency: a per-app advisory lock plus an expected-version check; of eight simultaneous edits of the same
+  version exactly one applies and seven get `ErrVersionConflict`. `lock_timeout` is 3 s with a bounded retry.
+- A failing step rolls back everything before it, including the tables it had already created.
+- Generated SQL never carries user text other than validated names and quoted literals: names are slugs
+  (`^[a-z][a-z0-9_]{0,40}$`, not reserved), defaults are rendered from typed values, and characters GORM treats
+  specially (`?`, `@`) in values are tested to arrive intact.
+
+Found while testing: PgBouncer in transaction mode does **not** reset a server connection between clients, so
+a session-level `SET ROLE` that is committed stays on it and the next client acts as that role. The test that
+documents the raw-SQL escape originally did exactly that and poisoned the pool for later tests. It now rolls
+back. In production this is one more reason raw builder SQL must not share the pooled login.
 
 ### M0 results
 

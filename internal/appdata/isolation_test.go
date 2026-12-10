@@ -2,7 +2,6 @@ package appdata
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 // These tests need PostgreSQL 16+ behind a transaction-mode PgBouncer. Start the stack from
@@ -20,19 +22,27 @@ import (
 
 const loginRole = "api_login"
 
-func openDB(t *testing.T, env string) *sql.DB {
+func openDB(t *testing.T, env string) *gorm.DB {
 	t.Helper()
 	dsn := os.Getenv(env)
 	if dsn == "" {
 		t.Skipf("set %s to run the appdata isolation tests (see compose.test.yml)", env)
 	}
-	db, err := sql.Open("pgx", dsn)
+	// The same options as database.Connect: simple protocol for the pooler, case preserved.
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{
+		Logger:         logger.Discard,
+		NamingStrategy: schema.NamingStrategy{NoLowerCase: true},
+	})
 	if err != nil {
 		t.Fatalf("open %s: %v", env, err)
 	}
-	db.SetMaxOpenConns(20)
-	t.Cleanup(func() { _ = db.Close() })
-	if err := db.PingContext(context.Background()); err != nil {
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(20)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := sqlDB.PingContext(context.Background()); err != nil {
 		t.Fatalf("ping %s: %v", env, err)
 	}
 	return db
@@ -41,7 +51,7 @@ func openDB(t *testing.T, env string) *sql.DB {
 // fixture provisions two apps, each with an "orders" table owned by the admin (as migrations
 // would create it), and returns the admin and pooled handles.
 type fixture struct {
-	admin, pooled *sql.DB
+	admin, pooled *gorm.DB
 	a, b          string
 }
 
@@ -60,21 +70,21 @@ func newFixture(t *testing.T) fixture {
 			fmt.Sprintf(`CREATE TABLE "%s".orders (id serial PRIMARY KEY, owner_id text NOT NULL, item text NOT NULL)`, s),
 			fmt.Sprintf(`INSERT INTO "%s".orders (owner_id, item) VALUES ('u1','%s-one'), ('u2','%s-two'), ('u1','%s-three')`, s, s, s, s),
 		} {
-			if _, err := admin.ExecContext(ctx, stmt); err != nil {
+			if err := admin.WithContext(ctx).Exec(stmt).Error; err != nil {
 				t.Fatalf("setup %q: %v", stmt, err)
 			}
 		}
 		t.Cleanup(func() {
-			_, _ = admin.ExecContext(context.Background(), fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s))
-			_, _ = admin.ExecContext(context.Background(), fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, s))
+			admin.Exec(fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s))
+			admin.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, s))
 		})
 	}
 	return f
 }
 
-func count(ctx context.Context, tx *sql.Tx, query string) (int, error) {
+func count(tx *gorm.DB, query string) (int, error) {
 	var n int
-	err := tx.QueryRowContext(ctx, query).Scan(&n)
+	err := tx.Raw(query).Scan(&n).Error
 	return n, err
 }
 
@@ -96,8 +106,8 @@ func TestProvisionIsIdempotent(t *testing.T) {
 	}
 	s := SchemaName(id)
 	t.Cleanup(func() {
-		_, _ = admin.Exec(fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s))
-		_, _ = admin.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, s))
+		admin.Exec(fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s))
+		admin.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, s))
 	})
 }
 
@@ -122,8 +132,8 @@ func TestProvisionRaceCreatesOneRole(t *testing.T) {
 	}
 	s := SchemaName(id)
 	t.Cleanup(func() {
-		_, _ = admin.Exec(fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s))
-		_, _ = admin.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, s))
+		admin.Exec(fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s))
+		admin.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, s))
 	})
 }
 
@@ -132,8 +142,8 @@ func TestAppReadsOwnTablesButNotAnotherApps(t *testing.T) {
 	ctx := context.Background()
 	other := SchemaName(f.b)
 
-	err := WithApp(ctx, f.pooled, f.a, Session{UserID: "u1"}, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) error {
-		n, err := count(ctx, tx, `SELECT count(*) FROM orders`)
+	err := WithApp(ctx, f.pooled, f.a, Session{UserID: "u1"}, DefaultVisitorLimits, func(tx *gorm.DB) error {
+		n, err := count(tx, `SELECT count(*) FROM orders`)
 		if err != nil {
 			return err
 		}
@@ -152,9 +162,8 @@ func TestAppReadsOwnTablesButNotAnotherApps(t *testing.T) {
 		fmt.Sprintf(`DELETE FROM "%s".orders`, other),
 		fmt.Sprintf(`CREATE TABLE "%s".evil (id int)`, other),
 	} {
-		err := WithApp(ctx, f.pooled, f.a, Session{UserID: "u1"}, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, q)
-			return err
+		err := WithApp(ctx, f.pooled, f.a, Session{UserID: "u1"}, DefaultVisitorLimits, func(tx *gorm.DB) error {
+			return tx.Exec(q).Error
 		})
 		if sqlState(err) != "42501" {
 			t.Errorf("%q: got %v, want permission denied (42501)", q, err)
@@ -162,9 +171,8 @@ func TestAppReadsOwnTablesButNotAnotherApps(t *testing.T) {
 	}
 
 	// The app role may not create objects in its own schema either: DDL is the migrator's job.
-	err = WithApp(ctx, f.pooled, f.a, Session{}, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `CREATE TABLE mine (id int)`)
-		return err
+	err = WithApp(ctx, f.pooled, f.a, Session{}, DefaultVisitorLimits, func(tx *gorm.DB) error {
+		return tx.Exec(`CREATE TABLE mine (id int)`).Error
 	})
 	if sqlState(err) != "42501" {
 		t.Errorf("CREATE TABLE in own schema: got %v, want 42501", err)
@@ -184,9 +192,9 @@ func TestRolesDoNotLeakAcrossPooledConnections(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := WithApp(ctx, f.pooled, proj, Session{UserID: user, Roles: []string{"member"}}, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) error {
+			err := WithApp(ctx, f.pooled, proj, Session{UserID: user, Roles: []string{"member"}}, DefaultVisitorLimits, func(tx *gorm.DB) error {
 				var cu, sp, uid, app string
-				if err := tx.QueryRowContext(ctx, `SELECT current_user, current_setting('search_path'), current_setting('app.user_id'), current_setting('application_name')`).Scan(&cu, &sp, &uid, &app); err != nil {
+				if err := tx.Raw(`SELECT current_user, current_setting('search_path'), current_setting('app.user_id'), current_setting('application_name')`).Row().Scan(&cu, &sp, &uid, &app); err != nil {
 					return err
 				}
 				want := SchemaName(proj)
@@ -206,7 +214,7 @@ func TestRolesDoNotLeakAcrossPooledConnections(t *testing.T) {
 	// Plain statements outside any app transaction see no leftover state.
 	for i := 0; i < 50; i++ {
 		var cu, uid string
-		if err := f.pooled.QueryRowContext(ctx, `SELECT current_user, coalesce(current_setting('app.user_id', true), '')`).Scan(&cu, &uid); err != nil {
+		if err := f.pooled.Raw(`SELECT current_user, coalesce(current_setting('app.user_id', true), '')`).Row().Scan(&cu, &uid); err != nil {
 			errs <- err
 			continue
 		}
@@ -230,14 +238,14 @@ func TestRowLevelSecurityFollowsTheSession(t *testing.T) {
 		fmt.Sprintf(`CREATE POLICY owner_write ON "%s".orders FOR INSERT WITH CHECK (owner_id = current_setting('app.user_id', true))`, s),
 		fmt.Sprintf(`CREATE POLICY builder_all ON "%s".orders FOR ALL USING (current_setting('app.is_builder', true) = 'true')`, s),
 	} {
-		if _, err := f.admin.ExecContext(ctx, stmt); err != nil {
+		if err := f.admin.Exec(stmt).Error; err != nil {
 			t.Fatalf("%q: %v", stmt, err)
 		}
 	}
 	visible := func(sess Session) int {
 		var n int
-		err := WithApp(ctx, f.pooled, f.a, sess, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) (err error) {
-			n, err = count(ctx, tx, `SELECT count(*) FROM orders`)
+		err := WithApp(ctx, f.pooled, f.a, sess, DefaultVisitorLimits, func(tx *gorm.DB) (err error) {
+			n, err = count(tx, `SELECT count(*) FROM orders`)
 			return
 		})
 		if err != nil {
@@ -257,9 +265,8 @@ func TestRowLevelSecurityFollowsTheSession(t *testing.T) {
 	if got := visible(Session{UserID: "nobody", IsBuilder: true}); got != 3 {
 		t.Errorf("builder sees %d rows, want 3", got)
 	}
-	err := WithApp(ctx, f.pooled, f.a, Session{UserID: "u1"}, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO orders (owner_id, item) VALUES ('u2', 'forged')`)
-		return err
+	err := WithApp(ctx, f.pooled, f.a, Session{UserID: "u1"}, DefaultVisitorLimits, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO orders (owner_id, item) VALUES ('u2', 'forged')`).Error
 	})
 	if sqlState(err) != "42501" {
 		t.Errorf("forged owner insert: got %v, want 42501 (row violates policy)", err)
@@ -268,9 +275,8 @@ func TestRowLevelSecurityFollowsTheSession(t *testing.T) {
 
 func TestStatementTimeoutApplies(t *testing.T) {
 	f := newFixture(t)
-	err := WithApp(context.Background(), f.pooled, f.a, Session{}, Limits{StatementTimeout: 200 * time.Millisecond, LockTimeout: time.Second}, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(3)`)
-		return err
+	err := WithApp(context.Background(), f.pooled, f.a, Session{}, Limits{StatementTimeout: 200 * time.Millisecond, LockTimeout: time.Second}, func(tx *gorm.DB) error {
+		return tx.Exec(`SELECT pg_sleep(3)`).Error
 	})
 	if sqlState(err) != "57014" {
 		t.Errorf("got %v, want statement timeout (57014)", err)
@@ -280,25 +286,30 @@ func TestStatementTimeoutApplies(t *testing.T) {
 // This test records a limitation, it does not guard against one: a session that can run
 // arbitrary SQL on the shared login can leave its app. That is why WithApp is only for SQL we
 // generate, and why raw SQL for builders needs its own login per app.
+//
+// It must end in a rollback. A session-level SET ROLE that is committed stays on the pooled
+// server connection (PgBouncer in transaction mode does not reset sessions), and the next client
+// to get that connection would act as the other app. That hazard is the point of the test.
 func TestSharedLoginCanEscapeItsRoleWithRawSQL(t *testing.T) {
 	f := newFixture(t)
 	other := SchemaName(f.b)
-	err := WithApp(context.Background(), f.pooled, f.a, Session{}, DefaultVisitorLimits, func(ctx context.Context, tx *sql.Tx) error {
+	escaped := false
+	err := WithApp(context.Background(), f.pooled, f.a, Session{}, DefaultVisitorLimits, func(tx *gorm.DB) error {
 		for _, stmt := range []string{`RESET ROLE`, fmt.Sprintf(`SET ROLE "%s"`, other)} {
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			if err := tx.Exec(stmt).Error; err != nil {
 				return err
 			}
 		}
-		n, err := count(ctx, tx, fmt.Sprintf(`SELECT count(*) FROM "%s".orders`, other))
+		n, err := count(tx, fmt.Sprintf(`SELECT count(*) FROM "%s".orders`, other))
 		if err != nil {
 			return err
 		}
-		if n != 3 {
-			return fmt.Errorf("got %d rows", n)
-		}
-		return nil
+		escaped = n == 3
+		return errRolledBack // never commit the session-level SET ROLE
 	})
-	if err != nil {
-		t.Fatalf("expected the escape to work (it documents the limitation); got %v", err)
+	if !errors.Is(err, errRolledBack) || !escaped {
+		t.Fatalf("expected the escape to work (it documents the limitation); got %v, escaped=%v", err, escaped)
 	}
 }
+
+var errRolledBack = errors.New("rolled back on purpose")

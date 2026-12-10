@@ -2,8 +2,9 @@ package appdata
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+
+	"gorm.io/gorm"
 )
 
 // Provision creates the schema and role for an app, or does nothing if they already exist.
@@ -15,27 +16,24 @@ import (
 // The app role gets USAGE on its schema and DML on the tables in it, and nothing else. It never
 // gets CREATE: tables are created by the migrator, so the app role does not own them and
 // row-level security applies to it without FORCE.
-func Provision(ctx context.Context, db *sql.DB, projectID, loginRole string) error {
-	statements, err := provisionStatements(SchemaName(projectID), loginRole)
+func Provision(ctx context.Context, db *gorm.DB, projectID, loginRole string) error {
+	name := SchemaName(projectID)
+	statements, err := provisionStatements(name, loginRole)
 	if err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("appdata: begin provision: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	// Serialise concurrent provisioning of the same app: CREATE ROLE has no safe IF NOT EXISTS.
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, SchemaName(projectID)); err != nil {
-		return fmt.Errorf("appdata: lock: %w", err)
-	}
-	for _, stmt := range statements {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("appdata: provision %q: %w", stmt, err)
+	return quiet(ctx, db).Transaction(func(tx *gorm.DB) error {
+		// Serialise concurrent provisioning of the same app: CREATE ROLE has no safe IF NOT EXISTS.
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?))`, name).Error; err != nil {
+			return fmt.Errorf("appdata: lock: %w", err)
 		}
-	}
-	return tx.Commit()
+		for _, stmt := range statements {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return fmt.Errorf("appdata: provision %q: %w", stmt, err)
+			}
+		}
+		return nil
+	})
 }
 
 func provisionStatements(name, loginRole string) ([]string, error) {
