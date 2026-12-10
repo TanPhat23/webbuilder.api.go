@@ -491,3 +491,56 @@ func TestElementFlattenReportsChildConversionError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Page is only a filter for these queries. Selecting its columns copies the
+// page's JSON (Logic, Styles, CodePreamble) onto every element row, which made
+// the public elements query send megabytes of repeated JSON per call.
+func TestElementProjectQueriesDoNotSelectPageColumns(t *testing.T) {
+	ctx := context.Background()
+	rows := [][]driver.Value{{"e1", "Text", "pg1", nil, int64(1)}}
+	cases := map[string]struct {
+		call      func(*ElementRepository) error
+		fragments []string
+		args      []any
+	}{
+		"List": {
+			call:      func(r *ElementRepository) error { _, err := r.List(ctx, "proj"); return err },
+			fragments: []string{`"ProjectId" =`, `"DeletedAt" IS NULL`},
+			args:      []any{"proj"},
+		},
+		"List with page": {
+			call:      func(r *ElementRepository) error { _, err := r.List(ctx, "proj", "pg1"); return err },
+			fragments: []string{`"ProjectId" =`, `"PageId" =`, `"DeletedAt" IS NULL`},
+			args:      []any{"proj", "pg1"},
+		},
+		"ListRoots": {
+			call:      func(r *ElementRepository) error { _, err := r.ListRoots(ctx, "proj"); return err },
+			fragments: []string{`"ProjectId" =`, `"ParentId" IS NULL`},
+			args:      []any{"proj"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			db, f := newFakeDB(t)
+			f.on(elementSelect, elementCols, rows...)
+			assertElementNoErr(t, tc.call(elementNew(db)))
+			if f.queryCount() == 0 {
+				t.Fatal("no query ran")
+			}
+			q := f.queries[0]
+			if strings.Contains(q, `"Page__`) {
+				t.Errorf("query selects Page columns: %s", q)
+			}
+			for _, frag := range tc.fragments {
+				if !strings.Contains(q, frag) {
+					t.Errorf("query lacks %s: %s", frag, q)
+				}
+			}
+			for _, a := range tc.args {
+				if !elementArg(f, a) {
+					t.Errorf("arg %v not bound: %v", a, f.args[0])
+				}
+			}
+		})
+	}
+}
