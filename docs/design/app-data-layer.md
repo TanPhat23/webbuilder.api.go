@@ -1,8 +1,9 @@
 # App data layer (draft)
 
-Status: **draft for discussion, not implemented.** Nothing here has been built or benchmarked.
-Statements about the current code were checked on 2026-12-11; statements about Postgres behaviour
-under our pooler are assumptions until the M0 spike proves them.
+Status: **draft; milestone 0 (the isolation spike) is implemented in `internal/appdata`.** Nothing
+beyond M0 is built. Statements about the current code were checked on 2026-12-11. The Postgres
+behaviour under a transaction-mode pooler was verified by the M0 tests on Postgres 17 and PgBouncer
+1.26.1 (section 12); it has not been run against a production-like host.
 
 ## 1. Goal
 
@@ -65,8 +66,11 @@ planning. Sharding across clusters is then a mapping change, not a rewrite.
 
 ### D2. Isolation: one database role per app, set per transaction
 
-- Each app has a role `app_<id>` with `USAGE` and DML on its own schema only, and nothing else
-  (`REVOKE ALL` on `public`, no access to other schemas, `NOLOGIN`).
+- Each app has a role `app_<id>` with `USAGE` on its own schema and DML on the tables in it, and nothing
+  else (`NOLOGIN`, `NOINHERIT`, nothing granted to `PUBLIC`, no access to other schemas). It does **not** get
+  `CREATE`: tables are created by the migrator role, so the app role does not own them, and row-level
+  security applies to it without `FORCE`. Default privileges grant the app role DML on future tables
+  created by the migrator. This needs PostgreSQL 16 or later (`GRANT ... WITH INHERIT FALSE, SET TRUE`).
 - The API connects as one pooled login role that is a member of every app role, with no privileges of its own
   (`NOINHERIT`, or on Postgres 16+ `GRANT app_<id> TO api_login WITH INHERIT FALSE, SET TRUE`). For each request it
   opens a transaction and runs, with `SET LOCAL` so it is scoped to that transaction and safe behind a
@@ -244,10 +248,9 @@ exports and for moving an app between shards. The 7-day `_trash_` window covers 
 
 ## 12. Plan
 
-- **M0, spike:** provision the app database, create an app schema and role, run `SET LOCAL ROLE` plus RLS
-  through PgBouncer in transaction mode, and measure overhead. **Exit:** it works and the overhead is
-  acceptable, or this design changes (the fallback is schema-qualified SQL with API-enforced
-  permissions, and no RLS).
+- **M0, spike (done, see results below):** create an app schema and role, run `SET LOCAL ROLE` plus RLS
+  through PgBouncer in transaction mode. **Exit:** it works, or this design changes (the fallback is
+  schema-qualified SQL with API-enforced permissions, and no RLS).
 - **M1, metadata and migrations:** the tables in section 4, the diff engine, risk classes, the ledger.
 - **M2, query and permissions:** the structured query builder, RLS generation, the isolation suite.
 - **M3, editor:** table designer, data grid, generated CRUD screens, `useTable`.
@@ -255,6 +258,32 @@ exports and for moving an app between shards. The 7-day `_trash_` window covers 
   on M1 to M3, as the proof that the layer is enough.
 
 Phases after this: server actions and the payment interface, then bring-your-own database (D9).
+
+### M0 results
+
+Code: `internal/appdata` (`Provision`, `WithApp`, name validation). Tests: `isolation_test.go`, run
+against `compose.test.yml` (Postgres 17, PgBouncer 1.26.1 in transaction mode, pool size 5, the API
+connecting as a non-superuser `api_login`). They also run in the Go CI.
+
+Verified:
+
+- An app's role can read and write its own tables, and gets `permission denied` (42501) for `SELECT`,
+  `INSERT`, `DELETE` and `CREATE TABLE` in another app's schema, and for `CREATE TABLE` in its own.
+- Under 100 concurrent requests alternating between two apps on a 5-connection pool, every request saw its
+  own role, `search_path`, `app.user_id` and `application_name`, and plain statements afterwards saw none of
+  that state.
+- Row-level security driven by `app.user_id`, `app.roles` and `app.is_builder` works: owners see only their
+  rows, anonymous sees none, builders see all, and a forged-owner insert is rejected by the policy.
+- `statement_timeout` set with `SET LOCAL` cancels a slow query (57014).
+- Provisioning is idempotent and safe under 8 concurrent calls.
+- The tests can fail: replacing `SET LOCAL ROLE` with a session-level `SET ROLE` is caught by the leak test,
+  and removing the role switch is caught by the isolation and RLS tests. A session-level `SET` also leaves
+  stale state on PgBouncer's server connections for other clients until the pooler restarts, so nothing
+  in this layer may ever use session-level settings.
+- Limitation, recorded as a test: a session that may run arbitrary SQL on the shared login can `RESET ROLE`
+  and leave its app. `WithApp` is only for SQL we generate.
+
+Not measured: query overhead of the role switch, behaviour on a managed Postgres, and thousands of schemas.
 
 ## 13. Open questions
 
