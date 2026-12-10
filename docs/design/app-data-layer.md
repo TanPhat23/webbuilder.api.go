@@ -283,12 +283,20 @@ Verified:
 - Limitation, recorded as a test: a session that may run arbitrary SQL on the shared login can `RESET ROLE`
   and leave its app. `WithApp` is only for SQL we generate.
 
-Not measured: query overhead of the role switch, behaviour on a managed Postgres, and thousands of schemas.
+The same 11 tests also pass against the real Railway Postgres 18.7 (SSL, non-superuser `api_login`), reached
+directly through a temporary public proxy that was deleted afterwards. That run did **not** go through a
+pooler: no PgBouncer sits in front of the app database yet, so pooler behaviour is covered only by the local
+PgBouncer 1.26.1 run.
+
+Not measured: query overhead of the role switch, behaviour through a PgBouncer on Railway, and thousands of
+schemas.
 
 ## 13. Open questions
 
-1. Which Postgres host for the app database (a second Railway Postgres, or something else)? It decides
-   how we get PITR, and how many roles and schemas we can run.
+1. ~~Which Postgres host?~~ Decided for now: a second Railway Postgres service in the production
+   environment (currently named `Postgres-FxIx`, Postgres 18, one replica, no HA or PITR, no public proxy).
+   This is a prototype and may move to self-hosting; nothing in `internal/appdata` depends on Railway, only
+   on a connection URL. Still open: PITR, a PgBouncer in front of it, and the per-app nightly dumps.
 2. Do we expose raw SQL to builders at all in phase 1, or only after the isolation suite is mature?
 3. Plan limits and pricing (rows, tables, requests).
 4. Soft delete by default, or opt in per table?
