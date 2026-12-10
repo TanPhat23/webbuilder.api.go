@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"log"
+	"my-go-app/internal/appdata"
 	"my-go-app/internal/database"
+	"my-go-app/internal/handlers"
 	"my-go-app/internal/realtime"
 	"my-go-app/internal/routes"
 	"my-go-app/internal/services"
@@ -97,7 +99,20 @@ func main() {
 		defer shutdownRealtime()
 	}
 
-	routes.Register(app, repos, storageService, invitationService, redisClient)
+	var appData []handlers.AppDataService
+	if adminURL := os.Getenv("APP_DATABASE_URL"); adminURL != "" {
+		svc, err := appdata.Open(context.Background(), appdata.ServiceConfig{
+			AdminURL:  adminURL,
+			PooledURL: os.Getenv("APP_DATABASE_POOLED_URL"),
+			LoginRole: os.Getenv("APP_DATABASE_LOGIN_ROLE"),
+		})
+		if err != nil {
+			log.Println("Warning: app database unavailable, app data routes will answer 503:", err)
+		} else {
+			appData = append(appData, svc)
+		}
+	}
+	routes.Register(app, repos, storageService, invitationService, redisClient, appData...)
 
 	port := os.Getenv("PORT")
 	if port == "" {

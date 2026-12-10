@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -86,14 +85,6 @@ func count(tx *gorm.DB, query string) (int, error) {
 	var n int
 	err := tx.Raw(query).Scan(&n).Error
 	return n, err
-}
-
-func sqlState(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code
-	}
-	return ""
 }
 
 func TestProvisionIsIdempotent(t *testing.T) {

@@ -287,6 +287,28 @@ delete and the runners).
   session. An update or delete without a filter is refused. A row another user owns is not an error: it is
   simply not visible, so the statement affects zero rows.
 
+### API and configuration
+
+Builder routes (all under `/api/v1/projects/:projectid/app-data`, behind the project permission check,
+`cms:view` to read and `cms:edit` to change): `GET /schema`, `POST /schema/plan`, `PUT /schema`
+(`{schema, expectedVersion, confirmDestructive}`), `POST /query`, `POST|PATCH|DELETE /tables/:table/rows[/:id]`.
+Builders act with `IsBuilder` set, so they pass every row policy, including tables nobody has opened.
+Responses: 400 invalid input, 403 refused by a policy, 404 row not found or not visible (the same answer on
+purpose), 409 `version_conflict` or `needs_confirmation` (with the plan), 422 `data_conflict` (a pre-check
+found rows that break the change), 503 when no app database is configured. Plans are returned as class,
+kind, description and affected rows, never as SQL. Unrecognized errors are logged and shown generically.
+
+Environment (all optional; without `APP_DATABASE_URL` the routes answer 503):
+
+| Variable | Meaning |
+|---|---|
+| `APP_DATABASE_URL` | Owner connection of the app database; used for migrations only (pool of 5). |
+| `APP_DATABASE_POOLED_URL` | The low-privilege login through the pooler; used for all app data (pool of 20). Falls back to the owner URL, which is only acceptable in development. |
+| `APP_DATABASE_LOGIN_ROLE` | The login's role name; default `api_login`. |
+
+Visitor-facing routes (a project's own users, authenticated by that project's Supabase configuration) come
+next; they will reuse `Service.Query/Insert/Update/Delete` with a session built from the verified token.
+
 ### M1 results
 
 Code: `schema.go` (model and validation), `sqlgen.go`, `diff.go` (steps and risk classes), `apply.go`
