@@ -67,7 +67,8 @@ planning. Sharding across clusters is then a mapping change, not a rewrite.
 
 - Each app has a role `app_<id>` with `USAGE` and DML on its own schema only, and nothing else
   (`REVOKE ALL` on `public`, no access to other schemas, `NOLOGIN`).
-- The API connects as one pooled login role that is a member of every app role. For each request it
+- The API connects as one pooled login role that is a member of every app role, with no privileges of its own
+  (`NOINHERIT`, or on Postgres 16+ `GRANT app_<id> TO api_login WITH INHERIT FALSE, SET TRUE`). For each request it
   opens a transaction and runs, with `SET LOCAL` so it is scoped to that transaction and safe behind a
   transaction-mode pooler:
 
@@ -129,8 +130,12 @@ one-level relation expansion, aggregates, and keyset or offset pagination. A que
 to parameterized SQL against known columns from the metadata. Unknown columns and operators are
 rejected. The page code hook (`useTable(...)`) and the generated CRUD screens call these endpoints.
 
-Developers get a separate raw-SQL endpoint, available only to the app's builders, running under the same
-role and limits, and never exposed to app visitors.
+Developers may get a raw-SQL endpoint later, available only to the app's builders and never to visitors. It
+**cannot** run on the shared pooled login role: any session that can run `SET ROLE app_x` can also run
+`RESET ROLE` or `SET ROLE app_other`, which would break isolation. Raw SQL therefore needs its own login per
+app (`app_<id>_login`, member of nothing else), reached through a separate pooler pool. Until that exists,
+there is no raw SQL (open question 2). The structured query path is safe on the shared role because the user
+never supplies SQL text, only parameters.
 
 ### D7. Migrations are classified by risk
 
