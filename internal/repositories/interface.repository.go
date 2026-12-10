@@ -45,32 +45,6 @@ type ElementRepositoryInterface interface {
 	ListByIDs(ctx context.Context, elementIDs []string) ([]models.Element, error)
 }
 
-// ElementCommentRepositoryInterface defines methods for element comment operations
-type ElementCommentRepositoryInterface interface {
-	// Create creates a new element comment
-	Create(ctx context.Context, comment *models.ElementComment) (*models.ElementComment, error)
-	// GetByID retrieves a single element comment by ID
-	GetByID(ctx context.Context, id string) (*models.ElementComment, error)
-	// List retrieves comments for an element with filtering and pagination
-	List(ctx context.Context, elementID string, filter *models.ElementCommentFilter) ([]models.ElementComment, error)
-	// Update updates an existing element comment
-	Update(ctx context.Context, id string, updates map[string]any) (*models.ElementComment, error)
-	// Delete soft deletes an element comment
-	Delete(ctx context.Context, id string) error
-	// ListByAuthor retrieves all comments by a specific author
-	ListByAuthor(ctx context.Context, authorID string, limit int, offset int) ([]models.ElementComment, error)
-	// Count counts comments for an element
-	Count(ctx context.Context, elementID string) (int64, error)
-	// ToggleResolved toggles the resolved status of a comment
-	ToggleResolved(ctx context.Context, id string) (*models.ElementComment, error)
-	// DeleteByElement deletes all comments for an element (cascade delete)
-	DeleteByElement(ctx context.Context, elementID string) error
-	// ListByProject retrieves all comments for elements in a project
-	ListByProject(ctx context.Context, projectID string, limit int, offset int) ([]models.ElementComment, error)
-	// CountByProject counts all comments for elements in a project
-	CountByProject(ctx context.Context, projectID string) (int64, error)
-}
-
 // ProjectRepositoryInterface defines methods for project operations
 type UserRepositoryInterface interface {
 	// GetByID retrieves a user by ID
@@ -196,6 +170,10 @@ type ContentItemRepositoryInterface interface {
 	GetBySlug(ctx context.Context, contentTypeID, slug string) (*models.ContentItem, error)
 	// ListPublic retrieves public content items with pagination and sorting
 	ListPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder string) ([]models.ContentItem, error)
+	// ListScopedPublic retrieves collection items with optional owner scoping and SQL pagination
+	ListScopedPublic(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error)
+	// DeleteOwnedBySiteUser deletes an item owned by siteUserID in contentTypeID
+	DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error
 	// Create creates a new content item with field values
 	Create(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
 	// Update updates a content item and its field values
@@ -398,7 +376,7 @@ type Repositories struct {
 	WebhookRepository              WebhookRepositoryInterface
 	NotificationRepository         NotificationRepositoryInterface
 	ElementRepository              ElementRepositoryInterface
-	ElementCommentRepository       ElementCommentRepositoryInterface
+	CommentThreadRepository        CommentThreadRepositoryInterface
 	UserRepository                 UserRepositoryInterface
 	ProjectRepository              ProjectRepositoryInterface
 	SnapshotRepository             SnapshotRepositoryInterface
@@ -422,7 +400,7 @@ func NewRepositories(db *gorm.DB) *Repositories {
 		UserIntegrationRepository:      NewUserIntegrationRepository(db),
 		WebhookRepository:              NewWebhookRepository(db),
 		ElementRepository:              NewElementRepository(db),
-		ElementCommentRepository:       NewElementCommentRepository(db),
+		CommentThreadRepository:        NewCommentThreadRepository(db),
 		UserRepository:                 NewUserRepository(db),
 		ProjectRepository:              NewProjectRepository(db),
 		SnapshotRepository:             NewSnapshotRepository(db),

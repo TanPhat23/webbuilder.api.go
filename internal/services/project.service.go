@@ -230,6 +230,11 @@ func (s *ProjectService) UpdateFieldsForUser(ctx context.Context, projectID, use
 			return nil, err
 		}
 	}
+	if _, hasAuthConfig := updates["AuthConfig"]; hasAuthConfig {
+		if _, err := authorizer.Authorize(ctx, projectID, userID, authz.PermProjectSettings); err != nil {
+			return nil, err
+		}
+	}
 	if _, hasSubdomain := updates["Subdomain"]; hasSubdomain {
 		if _, err := authorizer.Authorize(ctx, projectID, userID, authz.PermProjectSettings); err != nil {
 			return nil, err

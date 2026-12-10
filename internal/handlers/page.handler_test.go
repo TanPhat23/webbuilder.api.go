@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -380,4 +382,99 @@ func TestPageCodePreamble(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPageAllowedRolesAndRequireAuth(t *testing.T) {
+	t.Run("create normalizes allowedRoles and enables requireAuth automatically", func(t *testing.T) {
+		svc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", svc), "POST", "/projects/p1/pages", `{"name":"VIP","type":"page","allowedRoles":[" VIP ","admin","vip"]}`), 201)
+		if !svc.created.RequireAuth {
+			t.Fatal("expected RequireAuth=true when allowedRoles is non-empty")
+		}
+		if !reflect.DeepEqual(svc.created.AllowedRoles, models.StringSlice{"vip", "admin"}) {
+			t.Fatalf("AllowedRoles = %#v, want [vip admin]", svc.created.AllowedRoles)
+		}
+	})
+
+	t.Run("update normalizes allowedRoles, clears roles when requireAuth disabled, and rejects invalid roles", func(t *testing.T) {
+		svc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", svc), "PATCH", "/projects/p1/pages/pg1", `{"allowedRoles":["Editor"]}`), 200)
+		if reqAuth, ok := svc.updates["RequireAuth"].(bool); !ok || !reqAuth {
+			t.Fatalf("expected RequireAuth=true in updates, got %#v", svc.updates)
+		}
+		disableSvc := &pageHandlerStub{}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", disableSvc), "PATCH", "/projects/p1/pages/pg1", `{"requireAuth":false}`), 200)
+		if roles, ok := disableSvc.updates["AllowedRoles"].(models.StringSlice); !ok || len(roles) != 0 {
+			t.Fatalf("expected AllowedRoles cleared when requireAuth=false, got %#v", disableSvc.updates)
+		}
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", &pageHandlerStub{}), "POST", "/projects/p1/pages", `{"name":"Bad","type":"page","allowedRoles":["bad role!"]}`), 400)
+		kitExpect(t, kitSend(t, pageHandlerApp("u1", &pageHandlerStub{}), "PATCH", "/projects/p1/pages/pg1", `{"allowedRoles":["bad role!"]}`), 400)
+	})
+
+	t.Run("public page reads redact codePreamble and logic on protected pages without internal secret", func(t *testing.T) {
+		t.Setenv("SITE_AUTH_INTERNAL_SECRET", "internal-ssr-secret")
+		protectedPage := &models.Page{
+			Id:           "pg-vip",
+			ProjectId:    "p1",
+			Name:         "VIP",
+			RequireAuth:  true,
+			AllowedRoles: models.StringSlice{"vip"},
+			CodePreamble: json.RawMessage(`{"imports":"","top":"","body":"secretCode()","compiledJs":"secretCode()"}`),
+			Logic:        json.RawMessage(`{"variables":{"apiKey":"secret"}}`),
+		}
+		app := newKitApp("", func(app *fiber.App) {
+			h := NewPageHandler(&protectedPageStub{page: protectedPage})
+			app.Get("/public/projects/:projectid/pages", h.ListPublic)
+			app.Get("/public/projects/:projectid/pages/:pageid", h.GetPublicByID)
+		})
+
+		pubList := kitSend(t, app, "GET", "/public/projects/p1/pages", "")
+		kitExpect(t, pubList, 200)
+		var pagesOut []models.Page
+		pubList.decode(t, &pagesOut)
+		isJSONBlank := func(raw json.RawMessage) bool {
+			return len(raw) == 0 || string(raw) == "null"
+		}
+		if len(pagesOut) != 1 || !isJSONBlank(pagesOut[0].CodePreamble) || !isJSONBlank(pagesOut[0].Logic) || !pagesOut[0].RequireAuth {
+			t.Fatalf("expected redacted CodePreamble/Logic for external caller, got %+v", pagesOut)
+		}
+
+		pubOne := kitSend(t, app, "GET", "/public/projects/p1/pages/pg-vip", "")
+		kitExpect(t, pubOne, 200)
+		var pageOut models.Page
+		pubOne.decode(t, &pageOut)
+		if !isJSONBlank(pageOut.CodePreamble) || !isJSONBlank(pageOut.Logic) {
+			t.Fatalf("expected redacted CodePreamble/Logic on GetPublicByID, got %+v", pageOut)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/public/projects/p1/pages", nil)
+		req.Header.Set("X-Site-Internal-Secret", "internal-ssr-secret")
+		ssrResp, err := app.Test(req)
+		if err != nil || ssrResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET with internal secret failed: code=%d err=%v", ssrResp.StatusCode, err)
+		}
+		defer ssrResp.Body.Close()
+		var ssrPages []models.Page
+		if err := json.NewDecoder(ssrResp.Body).Decode(&ssrPages); err != nil {
+			t.Fatal(err)
+		}
+		if len(ssrPages) != 1 || ssrPages[0].CodePreamble == nil || ssrPages[0].Logic == nil {
+			t.Fatalf("expected internal SSR to retain CodePreamble/Logic, got %+v", ssrPages)
+		}
+	})
+}
+
+type protectedPageStub struct {
+	services.PageServiceInterface
+	page *models.Page
+}
+
+func (s *protectedPageStub) ListByProject(_ context.Context, _, _ string) ([]models.Page, error) {
+	copyPage := *s.page
+	return []models.Page{copyPage}, nil
+}
+
+func (s *protectedPageStub) GetPublicByID(_ context.Context, _, _ string) (*models.Page, error) {
+	copyPage := *s.page
+	return &copyPage, nil
 }

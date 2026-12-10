@@ -276,6 +276,9 @@ func TestRedirectPublicImage(t *testing.T) {
 		if cc := res.Header.Get("Cache-Control"); cc != "private, max-age=240" {
 			t.Fatalf("Cache-Control = %q", cc)
 		}
+		if corp := res.Header.Get("Cross-Origin-Resource-Policy"); corp != "cross-origin" {
+			t.Fatalf("Cross-Origin-Resource-Policy = %q, want cross-origin", corp)
+		}
 	})
 
 	t.Run("not found", func(t *testing.T) {

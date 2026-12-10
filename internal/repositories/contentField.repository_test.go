@@ -69,7 +69,7 @@ func TestContentFieldGetByContentType(t *testing.T) {
 	if !got[0].Required || got[1].Type != "number" {
 		t.Fatalf("unexpected field attrs: %+v", got)
 	}
-	if !f.sawQuery(`"ContentTypeId" =`, `ORDER BY "Name" ASC`) {
+	if !f.sawQuery(`"ContentTypeId" =`, `ORDER BY "Position" ASC, "Name" ASC`) {
 		t.Errorf("query: %q", f.lastQuery())
 	}
 

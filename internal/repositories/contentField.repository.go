@@ -30,7 +30,7 @@ func (r *ContentFieldRepository) ListByContentType(ctx context.Context, contentT
 
 	contentFields, err := gorm.G[models.ContentField](r.db).
 		Where("\"ContentTypeId\" = ?", contentTypeID).
-		Order("\"Name\" ASC").
+		Order("\"Position\" ASC, \"Name\" ASC").
 		Find(ctx)
 
 	if err != nil {

@@ -28,24 +28,6 @@ func (r *createFieldRepo) Create(_ context.Context, f *models.ContentField) (*mo
 	return f, nil
 }
 
-type createCommentRepo struct {
-	repositories.ElementCommentRepositoryInterface
-	calls int
-}
-
-func (r *createCommentRepo) Create(_ context.Context, c *models.ElementComment) (*models.ElementComment, error) {
-	r.calls++
-	return c, nil
-}
-
-type existingElementRepo struct {
-	repositories.ElementRepositoryInterface
-}
-
-func (existingElementRepo) GetByID(_ context.Context, id string) (*models.Element, error) {
-	return &models.Element{Id: id}, nil
-}
-
 func TestCreateProjectValidationBeforeRepository(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -75,24 +57,6 @@ func TestCreateContentFieldValidationBeforeRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &createFieldRepo{}
 			result, err := NewContentFieldService(repo).Create(context.Background(), tc.value)
-			if (err == nil) != tc.valid || (result != nil) != tc.valid || (repo.calls == 1) != tc.valid {
-				t.Fatalf("result=%v error=%v calls=%d", result, err, repo.calls)
-			}
-		})
-	}
-}
-
-func TestCreateElementCommentValidationBeforeRepository(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		value *models.ElementComment
-		valid bool
-	}{
-		{"nil", nil, false}, {"missing element", &models.ElementComment{Content: "hello", AuthorId: "author"}, false}, {"missing author", &models.ElementComment{Content: "hello", ElementId: "element"}, false}, {"missing content", &models.ElementComment{ElementId: "element", AuthorId: "author"}, false}, {"valid", &models.ElementComment{Content: "hello", ElementId: "element", AuthorId: "author"}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := &createCommentRepo{}
-			result, err := NewElementCommentService(repo, existingElementRepo{}, nil).Create(context.Background(), tc.value)
 			if (err == nil) != tc.valid || (result != nil) != tc.valid || (repo.calls == 1) != tc.valid {
 				t.Fatalf("result=%v error=%v calls=%d", result, err, repo.calls)
 			}

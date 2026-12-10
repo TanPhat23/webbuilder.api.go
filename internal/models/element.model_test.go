@@ -24,7 +24,7 @@ func TestElementGetters(t *testing.T) {
 
 func TestElementTypePredicates(t *testing.T) {
 	cms := []string{"CMSContentList", "CMSContentItem", "CMSContentGrid"}
-	containers := append([]string{"Section", "Frame", "Carousel", "List", "Select", "Form", "DataLoader", "Table", "Nav", "Header", "Footer", "Article", "Aside"}, cms...)
+	containers := append([]string{"Section", "Frame", "Carousel", "List", "Select", "Form", "DataLoader", "Table", "Nav", "Header", "Footer", "Article", "Aside", "Link", "Button", "Dialog"}, cms...)
 	preds := map[string]struct {
 		fn   func(*Element) bool
 		want []string
@@ -51,7 +51,7 @@ func TestElementTypePredicates(t *testing.T) {
 		"CanHaveContent":   {(*Element).CanHaveContent, []string{"Button", "Text", "Input", "Select"}},
 	}
 	types := []string{"Section", "Frame", "Carousel", "List", "Select", "Form", "DataLoader",
-		"CMSContentList", "CMSContentItem", "CMSContentGrid", "Button", "Text", "Input",
+		"CMSContentList", "CMSContentItem", "CMSContentGrid", "Link", "Button", "Text", "Input",
 		"Image", "Video", "Iframe", "CustomElement", "Unknown", "", "button"}
 	for name, p := range preds {
 		want := map[string]bool{}

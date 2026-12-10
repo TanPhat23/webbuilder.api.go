@@ -22,6 +22,11 @@ var (
 		"Footer":  true,
 		"Article": true,
 		"Aside":   true,
+		"Link":    true,
+		"Button":  true,
+		"Dialog":  true,
+		"Drawer":  true,
+		"Popover": true,
 	}
 
 	cmsTypes = map[string]bool{
@@ -52,7 +57,6 @@ var (
 type Element struct {
 	Elements       []Element              `gorm:"foreignKey:ParentId;references:Id;constraint:OnDelete:Cascade" json:"-"`
 	EventWorkflows []ElementEventWorkflow `gorm:"foreignKey:ElementId;references:Id;constraint:OnDelete:Cascade" json:"-"`
-	Comments       []ElementComment       `gorm:"foreignKey:ElementId;references:Id" json:"-"`
 	Page           *Page                  `gorm:"foreignKey:PageId;references:Id;constraint:OnDelete:Cascade" json:"-"`
 	Parent         *Element               `gorm:"foreignKey:ParentId;references:Id;constraint:OnDelete:Cascade" json:"-"`
 	Id             string                 `gorm:"primaryKey;column:Id;type:varchar(255)" json:"id"`
@@ -61,8 +65,8 @@ type Element struct {
 	ParentId       *string                `gorm:"column:ParentId;type:varchar(255);index" json:"parentId,omitempty"`
 	Name           *string                `gorm:"column:Name;type:varchar(255)" json:"name,omitempty"`
 	Content        *string                `gorm:"column:Content;type:text" json:"content,omitempty"`
-	Href           *string                `gorm:"column:Href;type:varchar(255)" json:"href,omitempty"`
-	Src            *string                `gorm:"column:Src;type:varchar(255)" json:"src,omitempty"`
+	Href           *string                `gorm:"column:Href;type:text" json:"href,omitempty"`
+	Src            *string                `gorm:"column:Src;type:text" json:"src,omitempty"`
 	TailwindStyles *string                `gorm:"column:TailwindStyles;type:varchar(255)" json:"tailwindStyles,omitempty"`
 	Styles         json.RawMessage        `gorm:"column:Styles;type:jsonb" json:"styles,omitempty"`
 	Settings       *json.RawMessage       `gorm:"column:Settings;type:jsonb" json:"settings,omitempty"`

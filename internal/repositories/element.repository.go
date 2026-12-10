@@ -33,7 +33,8 @@ func (r *ElementRepository) getProjectMutex(projectID string) *sync.Mutex {
 	return mu.(*sync.Mutex)
 }
 
-// List retrieves all elements for a project with tree structure
+// List retrieves all elements for a project with tree structure. Page only
+// filters the query: selecting its columns repeats its JSON on every element row.
 // Optional pageID parameter filters elements by specific page
 func (r *ElementRepository) List(ctx context.Context, projectID string, pageID ...string) ([]models.EditorElement, error) {
 	if projectID == "" {
@@ -43,8 +44,7 @@ func (r *ElementRepository) List(ctx context.Context, projectID string, pageID .
 	var elements []models.Element
 
 	query := r.db.WithContext(ctx).
-		Joins("Page").
-		Where(`"Page"."ProjectId" = ? AND "Page"."DeletedAt" IS NULL`, projectID)
+		Where(`"Element"."PageId" IN (SELECT "Id" FROM "Page" WHERE "ProjectId" = ? AND "DeletedAt" IS NULL)`, projectID)
 
 	// Add pageID filter if provided
 	if len(pageID) > 0 && pageID[0] != "" {
@@ -191,8 +191,7 @@ func (r *ElementRepository) ListRoots(ctx context.Context, projectID string) ([]
 	var elements []models.Element
 
 	err := r.db.WithContext(ctx).
-		Joins("Page").
-		Where("\"Page\".\"ProjectId\" = ? AND \"Element\".\"ParentId\" IS NULL", projectID).
+		Where(`"Element"."PageId" IN (SELECT "Id" FROM "Page" WHERE "ProjectId" = ?) AND "Element"."ParentId" IS NULL`, projectID).
 		Order("\"Element\".\"Order\"").
 		Find(&elements).Error
 

@@ -169,119 +169,6 @@ func (f *fkElementRepo) Called(name string) bool {
 	return false
 }
 
-type fkElementCommentRepo struct {
-	Calls             []string
-	OnCreate          func(ctx context.Context, comment *models.ElementComment) (*models.ElementComment, error)
-	OnGetByID         func(ctx context.Context, id string) (*models.ElementComment, error)
-	OnList            func(ctx context.Context, elementID string, filter *models.ElementCommentFilter) ([]models.ElementComment, error)
-	OnUpdate          func(ctx context.Context, id string, updates map[string]any) (*models.ElementComment, error)
-	OnDelete          func(ctx context.Context, id string) error
-	OnListByAuthor    func(ctx context.Context, authorID string, limit int, offset int) ([]models.ElementComment, error)
-	OnCount           func(ctx context.Context, elementID string) (int64, error)
-	OnToggleResolved  func(ctx context.Context, id string) (*models.ElementComment, error)
-	OnDeleteByElement func(ctx context.Context, elementID string) error
-	OnListByProject   func(ctx context.Context, projectID string, limit int, offset int) ([]models.ElementComment, error)
-	OnCountByProject  func(ctx context.Context, projectID string) (int64, error)
-}
-
-func (f *fkElementCommentRepo) Create(ctx context.Context, comment *models.ElementComment) (*models.ElementComment, error) {
-	f.Calls = append(f.Calls, "Create")
-	if f.OnCreate == nil {
-		panic("fkElementCommentRepo: unexpected call to Create")
-	}
-	return f.OnCreate(ctx, comment)
-}
-
-func (f *fkElementCommentRepo) GetByID(ctx context.Context, id string) (*models.ElementComment, error) {
-	f.Calls = append(f.Calls, "GetByID")
-	if f.OnGetByID == nil {
-		panic("fkElementCommentRepo: unexpected call to GetByID")
-	}
-	return f.OnGetByID(ctx, id)
-}
-
-func (f *fkElementCommentRepo) List(ctx context.Context, elementID string, filter *models.ElementCommentFilter) ([]models.ElementComment, error) {
-	f.Calls = append(f.Calls, "List")
-	if f.OnList == nil {
-		panic("fkElementCommentRepo: unexpected call to List")
-	}
-	return f.OnList(ctx, elementID, filter)
-}
-
-func (f *fkElementCommentRepo) Update(ctx context.Context, id string, updates map[string]any) (*models.ElementComment, error) {
-	f.Calls = append(f.Calls, "Update")
-	if f.OnUpdate == nil {
-		panic("fkElementCommentRepo: unexpected call to Update")
-	}
-	return f.OnUpdate(ctx, id, updates)
-}
-
-func (f *fkElementCommentRepo) Delete(ctx context.Context, id string) error {
-	f.Calls = append(f.Calls, "Delete")
-	if f.OnDelete == nil {
-		panic("fkElementCommentRepo: unexpected call to Delete")
-	}
-	return f.OnDelete(ctx, id)
-}
-
-func (f *fkElementCommentRepo) ListByAuthor(ctx context.Context, authorID string, limit int, offset int) ([]models.ElementComment, error) {
-	f.Calls = append(f.Calls, "ListByAuthor")
-	if f.OnListByAuthor == nil {
-		panic("fkElementCommentRepo: unexpected call to ListByAuthor")
-	}
-	return f.OnListByAuthor(ctx, authorID, limit, offset)
-}
-
-func (f *fkElementCommentRepo) Count(ctx context.Context, elementID string) (int64, error) {
-	f.Calls = append(f.Calls, "Count")
-	if f.OnCount == nil {
-		panic("fkElementCommentRepo: unexpected call to Count")
-	}
-	return f.OnCount(ctx, elementID)
-}
-
-func (f *fkElementCommentRepo) ToggleResolved(ctx context.Context, id string) (*models.ElementComment, error) {
-	f.Calls = append(f.Calls, "ToggleResolved")
-	if f.OnToggleResolved == nil {
-		panic("fkElementCommentRepo: unexpected call to ToggleResolved")
-	}
-	return f.OnToggleResolved(ctx, id)
-}
-
-func (f *fkElementCommentRepo) DeleteByElement(ctx context.Context, elementID string) error {
-	f.Calls = append(f.Calls, "DeleteByElement")
-	if f.OnDeleteByElement == nil {
-		panic("fkElementCommentRepo: unexpected call to DeleteByElement")
-	}
-	return f.OnDeleteByElement(ctx, elementID)
-}
-
-func (f *fkElementCommentRepo) ListByProject(ctx context.Context, projectID string, limit int, offset int) ([]models.ElementComment, error) {
-	f.Calls = append(f.Calls, "ListByProject")
-	if f.OnListByProject == nil {
-		panic("fkElementCommentRepo: unexpected call to ListByProject")
-	}
-	return f.OnListByProject(ctx, projectID, limit, offset)
-}
-
-func (f *fkElementCommentRepo) CountByProject(ctx context.Context, projectID string) (int64, error) {
-	f.Calls = append(f.Calls, "CountByProject")
-	if f.OnCountByProject == nil {
-		panic("fkElementCommentRepo: unexpected call to CountByProject")
-	}
-	return f.OnCountByProject(ctx, projectID)
-}
-
-// Called reports whether the named method was invoked at least once.
-func (f *fkElementCommentRepo) Called(name string) bool {
-	for _, c := range f.Calls {
-		if c == name {
-			return true
-		}
-	}
-	return false
-}
-
 type fkProjectRepo struct {
 	Calls                  []string
 	OnGetPublicByID        func(ctx context.Context, projectID string) (*models.Project, error)
@@ -738,8 +625,10 @@ type fkContentItemRepo struct {
 	OnListByContentType func(ctx context.Context, contentTypeID string) ([]models.ContentItem, error)
 	OnGetByID           func(ctx context.Context, id string) (*models.ContentItem, error)
 	OnGetBySlug         func(ctx context.Context, contentTypeID string, slug string) (*models.ContentItem, error)
-	OnListPublic        func(ctx context.Context, contentTypeID string, limit int, sortBy string, sortOrder string) ([]models.ContentItem, error)
-	OnCreate            func(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
+	OnListPublic          func(ctx context.Context, contentTypeID string, limit int, sortBy string, sortOrder string) ([]models.ContentItem, error)
+	OnListScopedPublic    func(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error)
+	OnDeleteOwnedBySiteUser func(ctx context.Context, contentTypeID, itemID, siteUserID string) error
+	OnCreate              func(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
 	OnUpdate            func(ctx context.Context, id string, updates map[string]any, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
 	OnDelete            func(ctx context.Context, id string) error
 }
@@ -774,6 +663,22 @@ func (f *fkContentItemRepo) ListPublic(ctx context.Context, contentTypeID string
 		panic("fkContentItemRepo: unexpected call to ListPublic")
 	}
 	return f.OnListPublic(ctx, contentTypeID, limit, sortBy, sortOrder)
+}
+
+func (f *fkContentItemRepo) ListScopedPublic(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error) {
+	f.Calls = append(f.Calls, "ListScopedPublic")
+	if f.OnListScopedPublic == nil {
+		panic("fkContentItemRepo: unexpected call to ListScopedPublic")
+	}
+	return f.OnListScopedPublic(ctx, contentTypeID, limit, offset, sortBy, sortOrder, siteUserID)
+}
+
+func (f *fkContentItemRepo) DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error {
+	f.Calls = append(f.Calls, "DeleteOwnedBySiteUser")
+	if f.OnDeleteOwnedBySiteUser == nil {
+		panic("fkContentItemRepo: unexpected call to DeleteOwnedBySiteUser")
+	}
+	return f.OnDeleteOwnedBySiteUser(ctx, contentTypeID, itemID, siteUserID)
 }
 
 func (f *fkContentItemRepo) Create(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error) {

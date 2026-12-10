@@ -386,7 +386,7 @@ func TestContentItemGetPublicNormalisesSortAndLimit(t *testing.T) {
 		if len(got) != 1 || got[0].Id != "i1" {
 			t.Fatalf("got=%+v", got)
 		}
-		if !f.sawQuery(tc.wantOrder, `public."ContentItem"."Published" =`, `public."ContentType"."PublicRead" = true`, `public."Project"."Published" = true`, `public."Project"."DeletedAt" IS NULL`) {
+		if !f.sawQuery(tc.wantOrder, `public."ContentItem"."Published" =`, `public."ContentType"."PublicRead" = true AND public."ContentType"."OwnerScoped" = false`, `public."Project"."Published" = true`, `public."Project"."DeletedAt" IS NULL`) {
 			t.Fatalf("queries=%v", f.queries)
 		}
 		if !contentItemHasArg(f, int64(tc.wantLimit)) && !contentItemHasArg(f, tc.wantLimit) {
@@ -425,4 +425,62 @@ func TestContentItemGetBySlug(t *testing.T) {
 	fb.onErr("SELECT", errContentItemBoom)
 	_, err = contentItemNew(bad).GetBySlug(ctx, "ct1", "x")
 	assertContentItemErrIs(t, err, errContentItemBoom)
+}
+
+func TestContentItemScopedPublicAndOwnedDelete(t *testing.T) {
+	ctx := context.Background()
+
+	assertContentItemValidationMap(t, map[string]func(*ContentItemRepository) error{
+		"contentTypeID is required": func(r *ContentItemRepository) error {
+			_, _, err := r.ListScopedPublic(ctx, "", 10, 0, "CreatedAt", "desc", "u1")
+			return err
+		},
+		"contentTypeID, itemID, and siteUserID are required": func(r *ContentItemRepository) error {
+			return r.DeleteOwnedBySiteUser(ctx, "ct1", "", "u1")
+		},
+	})
+
+	db, f := newFakeDB(t)
+	contentItemCount(f, 1)
+	f.on(`JOIN public."ContentType"`, contentItemCols, []driver.Value{"i1", "ct1", "mine", "Mine", true})
+	got, total, err := contentItemNew(db).ListScopedPublic(ctx, "ct1", 5, 120, "CreatedAt", "desc", "site-u1")
+	assertContentItemNoErr(t, err)
+	if len(got) != 1 || got[0].Id != "i1" || total != 1 {
+		t.Fatalf("got=%+v total=%d", got, total)
+	}
+	if !f.sawQuery(`public."ContentItem"."SiteUserId" =`, `OFFSET`) {
+		t.Fatalf("expected SiteUserId and OFFSET clauses in %v", f.queries)
+	}
+	if f.sawQuery(`public."ContentType"."PublicRead" = true`) {
+		t.Fatalf("ListScopedPublic must allow authRead collections even when PublicRead=false: %v", f.queries)
+	}
+	if !contentItemHasArg(f, "site-u1") {
+		t.Fatalf("expected site-u1 bind arg, got %v", f.args)
+	}
+
+	dbAll, fAll := newFakeDB(t)
+	contentItemCount(fAll, 1)
+	fAll.on(`JOIN public."ContentType"`, contentItemCols, []driver.Value{"i2", "ct1", "vip", "VIP", true})
+	_, _, err = contentItemNew(dbAll).ListScopedPublic(ctx, "ct1", 5, 0, "Title", "asc", "")
+	assertContentItemNoErr(t, err)
+	if fAll.sawQuery(`public."ContentItem"."SiteUserId" =`) {
+		t.Fatalf("unscoped ListScopedPublic must not filter by SiteUserId: %v", fAll.queries)
+	}
+
+	dbDel, fDel := newFakeDB(t)
+	fDel.onExec("DELETE FROM", 1)
+	assertContentItemNoErr(t, contentItemNew(dbDel).DeleteOwnedBySiteUser(ctx, "ct1", "i1", "site-u1"))
+	if !fDel.sawQuery(`"ContentTypeId" =`, `"Id" =`, `"SiteUserId" =`) {
+		t.Fatalf("unexpected delete predicates: %v", fDel.queries)
+	}
+	if !contentItemHasArg(fDel, "site-u1") {
+		t.Fatalf("missing site-u1 arg in delete: %v", fDel.args)
+	}
+
+	dbZero, _ := newFakeDB(t)
+	assertContentItemErrIs(t, contentItemNew(dbZero).DeleteOwnedBySiteUser(ctx, "ct1", "i1", "other-user"), ErrContentItemNotFound)
+
+	dbErr, fErr := newFakeDB(t)
+	fErr.onErr("DELETE FROM", errContentItemBoom)
+	assertContentItemErrIs(t, contentItemNew(dbErr).DeleteOwnedBySiteUser(ctx, "ct1", "i1", "site-u1"), errContentItemBoom)
 }

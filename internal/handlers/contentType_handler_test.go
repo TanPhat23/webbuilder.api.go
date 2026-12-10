@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"my-go-app/internal/models"
+	"my-go-app/internal/repositories"
 	"my-go-app/internal/services"
 )
 
@@ -145,4 +146,30 @@ func TestContentTypeHandlerPassesInputToService(t *testing.T) {
 	if svc.deleted != "gone" {
 		t.Fatalf("deleted %q", svc.deleted)
 	}
+}
+
+func TestContentTypeHandlerValidatesAccessAndRoles(t *testing.T) {
+	svc := &contentTypeSvcStub{}
+	app := contentTypeKit(svc)
+
+	kitExpect(t, kitSend(t, app, http.MethodPost, "/content-types", `{"name":"Notes","allowedReadRoles":["bad role!"]}`), 400)
+	kitExpect(t, kitSend(t, app, http.MethodPost, "/content-types", `{"name":"Notes","allowedCreateRoles":["bad role!"]}`), 400)
+	kitExpect(t, kitSend(t, app, http.MethodPatch, "/content-types/ct1", `{"allowedReadRoles":["bad role!"]}`), 400)
+
+	kitExpect(t, kitSend(t, app, http.MethodPost, "/content-types", `{
+		"name":"Notes",
+		"authRead":true,
+		"authCreate":true,
+		"ownerScoped":true,
+		"allowedReadRoles":[" VIP ","member","vip"],
+		"allowedCreateRoles":["member"]
+	}`), 201)
+	if svc.gotType == nil || svc.gotType.PublicRead || !svc.gotType.AuthRead || !svc.gotType.AuthCreate || !svc.gotType.OwnerScoped ||
+		len(svc.gotType.AllowedReadRoles) != 2 || svc.gotType.AllowedReadRoles[0] != "vip" {
+		t.Fatalf("unexpected created contentType (expected publicRead defaulted false when authRead/ownerScoped set): %+v", svc.gotType)
+	}
+
+	dupApp := contentTypeKit(&contentTypeSvcStub{err: repositories.ErrContentTypeDuplicate})
+	kitExpect(t, kitSend(t, dupApp, http.MethodPost, "/content-types", `{"name":"Taken"}`), 409)
+	kitExpect(t, kitSend(t, dupApp, http.MethodPatch, "/content-types/ct1", `{"name":"Taken"}`), 409)
 }

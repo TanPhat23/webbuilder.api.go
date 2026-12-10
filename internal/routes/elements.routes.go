@@ -11,7 +11,7 @@ import (
 
 func RegisterElements(publicGroup, privateGroup fiber.Router, repos *repositories.Repositories, redisClient *redis.Client) {
 	elementService := services.NewElementQueryService(repos.ElementRepository)
-	elementHandler := handlers.NewElementHandler(elementService, repos.ProjectRepository)
+	elementHandler := handlers.NewElementHandler(elementService, repos.ProjectRepository, repos.PageRepository)
 
 	// Literal paths first: otherwise :projectid matches "by-pages" and the handler never runs.
 	publicGroup.Get("/elements/public/by-pages", elementHandler.ListPublicByPageIDs)

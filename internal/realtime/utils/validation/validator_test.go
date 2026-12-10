@@ -48,18 +48,6 @@ func TestValidateRealtimePayloads(t *testing.T) {
 	if err := ElementContent(&domainEntity.PayloadElementContent{ID: validUUID}); err != nil {
 		t.Fatalf("unexpected content error: %v", err)
 	}
-
-	if Comment(nil) == nil ||
-		Comment(&domainEntity.PayloadComment{ElementID: "bad"}) == nil ||
-		Comment(&domainEntity.PayloadComment{ElementID: validUUID}) == nil {
-		t.Fatal("expected comment errors")
-	}
-	if err := Comment(&domainEntity.PayloadComment{
-		ElementID: validUUID,
-		Comment:   domainEntity.ElementComment{Content: "Nice layout"},
-	}); err != nil {
-		t.Fatalf("unexpected comment error: %v", err)
-	}
 }
 
 func TestValidateElementForAddAndUpdate(t *testing.T) {

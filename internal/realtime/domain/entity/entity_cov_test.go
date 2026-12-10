@@ -12,7 +12,6 @@ func TestTableNames(t *testing.T) {
 		model interface{ TableName() string }
 		want  string
 	}{
-		{ElementComment{}, "ElementComment"},
 		{Element{}, "Element"},
 		{Page{}, "Page"},
 		{User{}, "User"},

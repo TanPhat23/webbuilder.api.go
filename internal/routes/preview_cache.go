@@ -11,6 +11,7 @@ import (
 
 	"my-go-app/internal/handlers"
 	"my-go-app/internal/repositories"
+	"my-go-app/internal/siteauth"
 	"my-go-app/pkg/utils"
 )
 
@@ -50,7 +51,15 @@ func serveCachedPreview(c fiber.Ctx, client *redis.Client, projects repositories
 
 	// Publishing stamps UpdatedAt, so a republish cannot reuse a stale key.
 	revision := strconv.FormatInt(project.UpdatedAt.UnixNano(), 10)
-	key := "webbuilder:preview:v1:" + resource + ":" + projectID + ":" + revision
+	scopeSuffix := ""
+	if resource == "elements" || resource == "route-pages" {
+		if siteauth.HasValidInternalSecret(c.Get(siteauth.HeaderSiteInternalSecret)) {
+			scopeSuffix = ":internal"
+		} else {
+			scopeSuffix = ":public"
+		}
+	}
+	key := "webbuilder:preview:v1:" + resource + ":" + projectID + ":" + revision + scopeSuffix
 	cached, cacheErr := readPreviewCacheEntry(c.Context(), client, key)
 	if cacheErr == nil {
 		c.Type("json")

@@ -2,12 +2,15 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"my-go-app/internal/models"
+	"my-go-app/internal/repositories"
+	"my-go-app/internal/siteauth"
 )
 
 func TestPublicCollection_OffsetCap(t *testing.T) {
@@ -17,11 +20,11 @@ func TestPublicCollection_OffsetCap(t *testing.T) {
 			return &models.ContentType{Id: "ct1", ProjectId: &projID, PublicRead: true}, nil
 		},
 	}
-	var gotLimit int
+	var gotLimit, gotOffset int
 	itemRepo := &fkContentItemRepo{
-		OnListPublic: func(_ context.Context, _ string, limit int, _, _ string) ([]models.ContentItem, error) {
-			gotLimit = limit
-			return []models.ContentItem{}, nil
+		OnListScopedPublic: func(_ context.Context, _ string, limit, offset int, _, _, _ string) ([]models.ContentItem, int, error) {
+			gotLimit, gotOffset = limit, offset
+			return []models.ContentItem{{Id: "it-101"}}, 200, nil
 		},
 	}
 	svc := NewPublicCollectionService(ctRepo, itemRepo)
@@ -30,8 +33,8 @@ func TestPublicCollection_OffsetCap(t *testing.T) {
 	if page.Offset != maxPublicCollectionOffset {
 		t.Fatalf("offset = %d, want %d", page.Offset, maxPublicCollectionOffset)
 	}
-	if gotLimit != 20+maxPublicCollectionOffset {
-		t.Fatalf("limit passed to repo = %d, want %d", gotLimit, 20+maxPublicCollectionOffset)
+	if gotLimit != 20 || gotOffset != maxPublicCollectionOffset || page.Total != 200 {
+		t.Fatalf("limit=%d offset=%d total=%d, want 20 / %d / 200", gotLimit, gotOffset, page.Total, maxPublicCollectionOffset)
 	}
 }
 
@@ -97,4 +100,110 @@ func TestPublicCollection_FieldMaxLength(t *testing.T) {
 	if errsTooBig["body"] == "" {
 		t.Fatal("expected length validation error for richtext field > 100KB")
 	}
+}
+
+func TestPublicCollection_AccessMatrixAndRevokedRoles(t *testing.T) {
+	ctx := context.Background()
+	projID := "p1"
+	uidA := "user-a"
+
+	t.Run("owner-scoped collection with read disabled returns ErrCollectionPublicReadDisabled even unauthenticated", func(t *testing.T) {
+		ct := &models.ContentType{
+			Id: "ct1", ProjectId: &projID,
+			PublicRead: false, AuthRead: false, AuthCreate: true, OwnerScoped: true,
+		}
+		ctRepo := &fkContentTypeRepo{
+			OnGetByProjectAndSlugOrID: func(context.Context, string, string) (*models.ContentType, error) { return ct, nil },
+		}
+		svc := NewPublicCollectionService(ctRepo, &fkContentItemRepo{})
+		if _, err := svc.ListItemsForVisitor(ctx, projID, "dropbox", 10, 0, "CreatedAt", "desc", nil); err != ErrCollectionPublicReadDisabled {
+			t.Fatalf("got %v, want ErrCollectionPublicReadDisabled", err)
+		}
+		if _, err := svc.ListItemsForVisitor(ctx, projID, "dropbox", 10, 0, "CreatedAt", "desc", &siteauth.SiteVisitor{UserID: uidA, ProjectID: projID}); err != ErrCollectionPublicReadDisabled {
+			t.Fatalf("authed got %v, want ErrCollectionPublicReadDisabled", err)
+		}
+	})
+
+	t.Run("shared authRead collection and ownerScoped publicRead both enforce AllowedReadRoles", func(t *testing.T) {
+		ct := &models.ContentType{
+			Id: "ct1", ProjectId: &projID,
+			PublicRead: false, AuthRead: true, OwnerScoped: false,
+			AllowedReadRoles: models.StringSlice{"vip"},
+		}
+		ctRepo := &fkContentTypeRepo{
+			OnGetByProjectAndSlugOrID: func(context.Context, string, string) (*models.ContentType, error) { return ct, nil },
+		}
+		var sawSiteUser string
+		itemRepo := &fkContentItemRepo{
+			OnListScopedPublic: func(_ context.Context, _ string, _, _ int, _, _, siteUserID string) ([]models.ContentItem, int, error) {
+				sawSiteUser = siteUserID
+				return []models.ContentItem{
+					{Id: "it1", ContentTypeId: "ct1", Slug: "s1", Title: "Shared", Published: true},
+				}, 1, nil
+			},
+		}
+		svc := NewPublicCollectionService(ctRepo, itemRepo)
+		if _, err := svc.ListItemsForVisitor(ctx, projID, "perks", 10, 0, "CreatedAt", "desc", nil); err != ErrCollectionAuthRequired {
+			t.Fatalf("unauth got %v, want ErrCollectionAuthRequired", err)
+		}
+		if _, err := svc.ListItemsForVisitor(ctx, projID, "perks", 10, 0, "CreatedAt", "desc", &siteauth.SiteVisitor{UserID: "u1", ProjectID: projID, Roles: []string{"member"}}); err != ErrCollectionForbidden {
+			t.Fatalf("wrong role got %v, want ErrCollectionForbidden", err)
+		}
+		page, err := svc.ListItemsForVisitor(ctx, projID, "perks", 10, 0, "CreatedAt", "desc", &siteauth.SiteVisitor{UserID: "u2", ProjectID: projID, Roles: []string{"VIP"}})
+		wantNoErr(t, err)
+		if len(page.Items) != 1 || page.Items[0]["id"] != "it1" || sawSiteUser != "" {
+			t.Fatalf("unexpected shared items: %+v siteUser=%q", page.Items, sawSiteUser)
+		}
+
+		ct.PublicRead = true
+		ct.OwnerScoped = true
+		if _, err := svc.ListItemsForVisitor(ctx, projID, "notes", 10, 0, "CreatedAt", "desc", &siteauth.SiteVisitor{UserID: uidA, ProjectID: projID, Roles: []string{"member"}}); err != ErrCollectionForbidden {
+			t.Fatalf("ownerScoped + PublicRead must still enforce AllowedReadRoles, got %v", err)
+		}
+		scopedPage, err := svc.ListItemsForVisitor(ctx, projID, "notes", 10, 0, "CreatedAt", "desc", &siteauth.SiteVisitor{UserID: uidA, ProjectID: projID, Roles: []string{"vip"}})
+		wantNoErr(t, err)
+		if len(scopedPage.Items) != 1 || sawSiteUser != uidA {
+			t.Fatalf("scoped read expected siteUser=%q, got %q", uidA, sawSiteUser)
+		}
+	})
+
+	t.Run("DeleteItemForVisitor enforces ownerScoping, auth, and current role permissions", func(t *testing.T) {
+		ct := &models.ContentType{
+			Id: "ct1", ProjectId: &projID,
+			AuthRead: true, OwnerScoped: true, AllowedReadRoles: models.StringSlice{"vip"},
+		}
+		ctRepo := &fkContentTypeRepo{
+			OnGetByProjectAndSlugOrID: func(context.Context, string, string) (*models.ContentType, error) { return ct, nil },
+		}
+		deletedID := ""
+		itemRepo := &fkContentItemRepo{
+			OnDeleteOwnedBySiteUser: func(_ context.Context, _, itemID, siteUserID string) error {
+				if siteUserID != uidA {
+					return repositories.ErrContentItemNotFound
+				}
+				deletedID = itemID
+				return nil
+			},
+		}
+		svc := NewPublicCollectionService(ctRepo, itemRepo)
+
+		if err := svc.DeleteItemForVisitor(ctx, projID, "notes", "it-1", nil); err != ErrCollectionAuthRequired {
+			t.Fatalf("anon delete got %v, want ErrCollectionAuthRequired", err)
+		}
+		if err := svc.DeleteItemForVisitor(ctx, projID, "notes", "it-1", &siteauth.SiteVisitor{UserID: uidA, ProjectID: projID, Roles: []string{"member"}}); err != ErrCollectionForbidden {
+			t.Fatalf("revoked-role delete got %v, want ErrCollectionForbidden", err)
+		}
+		if err := svc.DeleteItemForVisitor(ctx, projID, "notes", "it-1", &siteauth.SiteVisitor{UserID: "user-b", ProjectID: projID, Roles: []string{"vip"}}); !errors.Is(err, repositories.ErrContentItemNotFound) {
+			t.Fatalf("other user delete got %v, want ErrContentItemNotFound", err)
+		}
+		wantNoErr(t, svc.DeleteItemForVisitor(ctx, projID, "notes", "it-1", &siteauth.SiteVisitor{UserID: uidA, ProjectID: projID, Roles: []string{"vip"}}))
+		if deletedID != "it-1" {
+			t.Fatalf("deletedID = %q, want it-1", deletedID)
+		}
+
+		ct.OwnerScoped = false
+		if err := svc.DeleteItemForVisitor(ctx, projID, "notes", "it-1", &siteauth.SiteVisitor{UserID: uidA, ProjectID: projID, Roles: []string{"vip"}}); err != ErrCollectionForbidden {
+			t.Fatalf("non-ownerScoped delete got %v, want ErrCollectionForbidden", err)
+		}
+	})
 }

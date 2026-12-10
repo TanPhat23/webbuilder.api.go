@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"my-go-app/internal/siteauth"
 	"my-go-app/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
@@ -16,6 +17,9 @@ func (h *PageHandler) GetPublicByID(c fiber.Ctx) error {
 	page, err := h.pageService.GetPublicByID(c.Context(), ids[0], ids[1])
 	if err != nil {
 		return utils.RespondError(c, err, "Page not found", "Failed to retrieve page")
+	}
+	if !siteauth.HasValidInternalSecret(c.Get(siteauth.HeaderSiteInternalSecret)) {
+		redactProtectedPageSecrets(page)
 	}
 	return utils.SendJSON(c, fiber.StatusOK, page)
 }

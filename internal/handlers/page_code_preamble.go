@@ -12,6 +12,7 @@ const (
 	maxCodePreambleBytes      = 250_000
 	maxCodePreamblePartLength = 50_000
 	maxCompiledJsLength       = 150_000
+	maxCodeProgramBytes       = 100_000
 )
 
 var codePreambleRequiredKeys = []string{"imports", "top", "body"}
@@ -25,7 +26,7 @@ func isJSONNull(raw json.RawMessage) bool {
 // validateCodePreamble checks a page's persisted code preamble. Empty or null
 // is valid and clears the column; anything else must be an object with string
 // imports, top and body, an optional numeric version and an optional string
-// compiledJs. String limits count UTF-16 code units, matching the editor.
+// compiledJs and program. String limits count UTF-16 code units, matching the editor.
 func validateCodePreamble(raw json.RawMessage) error {
 	if isJSONNull(raw) {
 		return nil
@@ -51,6 +52,19 @@ func validateCodePreamble(raw json.RawMessage) error {
 		case "compiledJs":
 			if err := checkCodePreambleString(key, value, maxCompiledJsLength); err != nil {
 				return err
+			}
+		case "program":
+			// The page's pure data description (initial state, queries, expressions) that sites
+			// evaluate without running page code. Opaque here beyond its shape and size.
+			if isJSONNull(value) {
+				continue
+			}
+			var program map[string]json.RawMessage
+			if json.Unmarshal(value, &program) != nil || program == nil {
+				return errors.New("codePreamble.program must be an object")
+			}
+			if len(value) > maxCodeProgramBytes {
+				return fmt.Errorf("codePreamble.program must be %d bytes or fewer", maxCodeProgramBytes)
 			}
 		default:
 			return fmt.Errorf("codePreamble has unknown key %q", key)
