@@ -408,3 +408,56 @@ func TestExpandDoesNotRevealRowsOfAClosedTable(t *testing.T) {
 		t.Fatalf("a visitor expanded a link into a table they cannot read: %v", got)
 	}
 }
+
+// Shops need both: a customer sees their own orders, and staff see all of them.
+func TestOwnerOrRolesLetsOwnersAndStaffIn(t *testing.T) {
+	f := newMigFixture(t)
+	s := storeSchema()
+	s.Tables[2].Access.Read = AccessRule{Mode: AccessOwnerOrRoles, Roles: []string{"staff"}}
+	f.mustApply(t, s, 0)
+	sf := storeFixture{migFixture: f, schema: s}
+	for _, who := range []Session{alice, bob} {
+		if _, err := sf.insert(t, who, "orders", map[string]any{"note": who.UserID + "'s"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staff := Session{UserID: "sam", Roles: []string{"staff"}}
+	other := Session{UserID: "ot", Roles: []string{"intern"}}
+	if rows := sf.read(t, alice, Query{Table: "orders"}); len(rows) != 1 || rows[0]["note"] != "alice's" {
+		t.Fatalf("an owner sees only their own: %v", rows)
+	}
+	if rows := sf.read(t, staff, Query{Table: "orders"}); len(rows) != 2 {
+		t.Fatalf("staff see every order: %v", rows)
+	}
+	for _, who := range []Session{visitor, other} {
+		if rows := sf.read(t, who, Query{Table: "orders"}); len(rows) != 0 {
+			t.Fatalf("%+v must see nothing: %v", who, rows)
+		}
+	}
+}
+
+func TestOwnerOrRolesValidates(t *testing.T) {
+	bad := AccessRule{Mode: AccessOwnerOrRoles}
+	s := Schema{Tables: []Table{{ID: hexID(1), Name: "t", Access: Access{Read: bad}}}}
+	if err := s.Validate(); !errors.Is(err, ErrInvalidSchema) {
+		t.Fatalf("owner_or_roles without roles must be rejected, got %v", err)
+	}
+}
+
+// An insert returns the new row, and PostgreSQL only returns rows the role may read. So a table
+// that anyone may add to but only owners may read refuses an anonymous insert: there is no owner
+// to read the row back. Guest checkout therefore needs a different mechanism (a server action),
+// and this test keeps the limitation visible instead of surprising someone later.
+func TestAnonymousInsertNeedsToBeAbleToReadTheRowBack(t *testing.T) {
+	f := newMigFixture(t)
+	s := storeSchema()
+	s.Tables[2].Access.Create = AccessRule{Mode: AccessPublic}
+	f.mustApply(t, s, 0)
+	sf := storeFixture{migFixture: f, schema: s}
+	if _, err := sf.insert(t, visitor, "orders", map[string]any{"note": "guest"}); !errors.Is(classify(err), ErrNotPermitted) {
+		t.Fatalf("expected the anonymous insert to be refused, got %v", err)
+	}
+	if _, err := sf.insert(t, alice, "orders", map[string]any{"note": "signed in"}); err != nil {
+		t.Fatalf("a signed-in user can read their own row back: %v", err)
+	}
+}

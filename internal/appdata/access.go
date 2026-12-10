@@ -16,6 +16,9 @@ const (
 	AccessAuthenticated AccessMode = "authenticated" // any signed-in user
 	AccessOwner         AccessMode = "owner"         // the user whose id is in owner_id
 	AccessRoles         AccessMode = "roles"         // signed-in users holding one of Roles
+	// AccessOwnerOrRoles admits the row's owner and also signed-in users holding one of Roles,
+	// such as a customer who sees their own orders and staff who see all of them.
+	AccessOwnerOrRoles AccessMode = "owner_or_roles"
 )
 
 // AccessRule is the rule for one operation.
@@ -48,11 +51,11 @@ func (r AccessRule) validate(op string) error {
 	switch r.mode() {
 	case AccessNone, AccessPublic, AccessAuthenticated, AccessOwner:
 		if len(r.Roles) != 0 {
-			return fmt.Errorf("%s: roles only apply to mode %q", op, AccessRoles)
+			return fmt.Errorf("%s: roles only apply to modes %q and %q", op, AccessRoles, AccessOwnerOrRoles)
 		}
-	case AccessRoles:
+	case AccessRoles, AccessOwnerOrRoles:
 		if len(r.Roles) == 0 || len(r.Roles) > maxRolesPerRule {
-			return fmt.Errorf("%s: mode %q needs between 1 and %d roles", op, AccessRoles, maxRolesPerRule)
+			return fmt.Errorf("%s: mode %q needs between 1 and %d roles", op, r.mode(), maxRolesPerRule)
 		}
 		seen := map[string]bool{}
 		for _, role := range r.Roles {
@@ -86,7 +89,7 @@ func (a Access) validate() error {
 func (a Access) normalized() Access {
 	norm := func(r AccessRule) AccessRule {
 		r.Mode = r.mode()
-		if r.Mode != AccessRoles {
+		if r.Mode != AccessRoles && r.Mode != AccessOwnerOrRoles {
 			r.Roles = nil
 		} else {
 			r.Roles = append([]string(nil), r.Roles...)
@@ -119,12 +122,16 @@ func (r AccessRule) expr() string {
 		return signedIn
 	case AccessOwner:
 		return `(` + signedIn + ` AND "owner_id" = current_setting('app.user_id', true))`
-	case AccessRoles:
+	case AccessRoles, AccessOwnerOrRoles:
 		lits := make([]string, len(r.Roles))
 		for i, role := range r.Roles {
 			lits[i], _ = quoteLiteral(role) // validated
 		}
-		return `(` + signedIn + ` AND string_to_array(coalesce(current_setting('app.roles', true), ''), ',') && ARRAY[` + strings.Join(lits, ", ") + `]::text[])`
+		hasRole := `string_to_array(coalesce(current_setting('app.roles', true), ''), ',') && ARRAY[` + strings.Join(lits, ", ") + `]::text[]`
+		if r.mode() == AccessOwnerOrRoles {
+			return `(` + signedIn + ` AND ("owner_id" = current_setting('app.user_id', true) OR ` + hasRole + `))`
+		}
+		return `(` + signedIn + ` AND ` + hasRole + `)`
 	}
 	return "false"
 }

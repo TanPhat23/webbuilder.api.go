@@ -317,6 +317,16 @@ with `Retry-After` beyond that), request bodies are capped at 256 KB, and `expan
 the same role, so a closed table stays closed. Row-level security is per row, not per column: a value that
 visitors must never see belongs in a table they cannot read.
 
+**Known limits of row policies (found while designing the shop template):**
+- One mode per operation, so "customer sees own orders, staff see all" needs the combined `owner_or_roles`
+  mode, which exists for this.
+- A policy sees the row, not the request: there are no conditions such as "only published products". A
+  draft/published split needs a row condition (a later addition) or two tables.
+- An insert returns the new row, and PostgreSQL only returns rows the role may read. A table that anyone may
+  add to but only owners may read therefore refuses anonymous inserts. Guest checkout needs a server action
+  (which can also compute prices, so a client cannot choose them); until those exist, order creation should
+  require sign-in, and prices written by a client must not be trusted.
+
 ### M1 results
 
 Code: `schema.go` (model and validation), `sqlgen.go`, `diff.go` (steps and risk classes), `apply.go`
