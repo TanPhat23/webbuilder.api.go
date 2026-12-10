@@ -114,7 +114,7 @@ func TestElementGetElementsWholeProjectAndPageFilter(t *testing.T) {
 	got, err := elementNew(db).List(ctx, "proj")
 	assertElementNoErr(t, err)
 	assertElementTreeRootWithChild(t, got, "root")
-	if f.sawQuery(`"Element"."PageId" = $2`) || !f.sawQuery(`"Page"."ProjectId" =`, `"DeletedAt" IS NULL`) || !elementArg(f, "proj") {
+	if f.sawQuery(`"Element"."PageId" = $2`) || !f.sawQuery(`"ProjectId" = $1`, `"DeletedAt" IS NULL`) || !elementArg(f, "proj") {
 		t.Errorf("query %q", f.queries[0])
 	}
 
