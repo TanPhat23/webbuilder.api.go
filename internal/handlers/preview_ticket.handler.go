@@ -279,21 +279,27 @@ func (h *PreviewTicketHandler) ListElements(c fiber.Ctx) error {
 	return utils.SendJSON(c, fiber.StatusOK, elements)
 }
 
-func (h *PreviewTicketHandler) verifyContentTypeInProject(c fiber.Ctx, session previewSessionPayload, contentTypeID string) error {
+// resolveProjectContentType finds the previewed project's collection named by its id or its slug.
+func (h *PreviewTicketHandler) resolveProjectContentType(c fiber.Ctx, session previewSessionPayload, idOrSlug string) (*models.ContentType, error) {
 	if _, err := h.projectService.GetWithAccess(c.RequestCtx(), session.ProjectID, session.UserID); err != nil {
-		return respondProjectError(c, err, "Failed to verify project access")
+		return nil, respondProjectError(c, err, "Failed to verify project access")
 	}
 	if h.contentTypeRepo == nil || h.contentItemRepo == nil {
-		return fiber.NewError(fiber.StatusServiceUnavailable, "CMS preview service unavailable")
+		return nil, fiber.NewError(fiber.StatusServiceUnavailable, "CMS preview service unavailable")
 	}
-	ct, err := h.contentTypeRepo.GetByID(c.RequestCtx(), contentTypeID)
+	if ct, err := h.contentTypeRepo.GetByID(c.RequestCtx(), idOrSlug); err == nil && ct != nil && ct.ProjectId != nil && *ct.ProjectId == session.ProjectID {
+		return ct, nil
+	}
+	types, err := h.contentTypeRepo.ListByProject(c.RequestCtx(), session.ProjectID)
 	if err != nil {
-		return utils.RespondError(c, err, "Content type not found", "Failed to retrieve content type")
+		return nil, utils.RespondError(c, err, "Content type not found", "Failed to retrieve content type")
 	}
-	if ct == nil || ct.ProjectId == nil || *ct.ProjectId != session.ProjectID {
-		return fiber.NewError(fiber.StatusNotFound, "Content type not found")
+	for i := range types {
+		if types[i].Slug == idOrSlug {
+			return &types[i], nil
+		}
 	}
-	return nil
+	return nil, fiber.NewError(fiber.StatusNotFound, "Content type not found")
 }
 
 // ListCMSItems returns flattened CMS items (including drafts) belonging to the previewed project.
@@ -306,11 +312,12 @@ func (h *PreviewTicketHandler) ListCMSItems(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if err := h.verifyContentTypeInProject(c, session, contentTypeID); err != nil {
+	ct, err := h.resolveProjectContentType(c, session, contentTypeID)
+	if err != nil {
 		return err
 	}
 
-	items, err := h.contentItemRepo.ListByContentType(c.RequestCtx(), contentTypeID)
+	items, err := h.contentItemRepo.ListByContentType(c.RequestCtx(), ct.Id)
 	if err != nil {
 		return utils.RespondError(c, err, "Content items not found", "Failed to retrieve content items")
 	}
@@ -322,6 +329,12 @@ func (h *PreviewTicketHandler) ListCMSItems(c fiber.Ctx) error {
 	limit := utils.ParsePositiveIntQuery(c, "limit", 10)
 	if limit > previewMaxCMSLimit {
 		limit = previewMaxCMSLimit
+	}
+	offset := utils.ParseNonNegativeIntQuery(c, "offset", 0)
+	if offset >= len(items) {
+		items = items[:0]
+	} else {
+		items = items[offset:]
 	}
 	if len(items) > limit {
 		items = items[:limit]
@@ -349,16 +362,34 @@ func (h *PreviewTicketHandler) GetCMSItemBySlug(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "slug is required")
 	}
 
-	if err := h.verifyContentTypeInProject(c, session, contentTypeID); err != nil {
+	ct, err := h.resolveProjectContentType(c, session, contentTypeID)
+	if err != nil {
 		return err
 	}
 
-	item, err := h.contentItemRepo.GetBySlug(c.RequestCtx(), contentTypeID, slug)
+	item, err := h.contentItemRepo.GetBySlug(c.RequestCtx(), ct.Id, slug)
 	if err != nil {
 		return utils.RespondError(c, err, "Content item not found", "Failed to retrieve content item")
 	}
 
 	return utils.SendJSON(c, fiber.StatusOK, flattenPreviewContentItem(item))
+}
+
+// GetCMSSchema returns the fields of one of the previewed project's collections.
+func (h *PreviewTicketHandler) GetCMSSchema(c fiber.Ctx) error {
+	session, err := previewSessionFromCtx(c)
+	if err != nil {
+		return err
+	}
+	contentTypeID, err := utils.RequireParam(c, "contentTypeId")
+	if err != nil {
+		return err
+	}
+	ct, err := h.resolveProjectContentType(c, session, contentTypeID)
+	if err != nil {
+		return err
+	}
+	return utils.SendJSON(c, fiber.StatusOK, CollectionSchemaOf(ct))
 }
 
 func sortPreviewContentItems(items []models.ContentItem, sortBy, sortOrder string) {

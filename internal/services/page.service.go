@@ -2,10 +2,12 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
 	"my-go-app/internal/repositories"
+	"strings"
 )
 
 type PageService struct {
@@ -23,7 +25,9 @@ func NewPageService(
 	}
 }
 
-// ListByProject lists a project's pages. Only project members receive component ("cp") pages.
+// ListByProject lists a project's pages. userID is the signed-in caller,
+// or "" on the public route, where only published projects are readable and
+// component pages are reduced to the compiled code their instances run.
 func (s *PageService) ListByProject(ctx context.Context, projectID, userID string) ([]models.Page, error) {
 	if projectID == "" {
 		return nil, errors.New("projectId is required")
@@ -39,13 +43,38 @@ func (s *PageService) ListByProject(ctx context.Context, projectID, userID strin
 		return pages, err
 	}
 
-	routes := make([]models.Page, 0, len(pages))
+	visible := make([]models.Page, 0, len(pages))
 	for _, page := range pages {
 		if page.Type != models.PageTypeComponent {
-			routes = append(routes, page)
+			visible = append(visible, page)
+		} else if code, ok := publicComponentPage(page); ok {
+			visible = append(visible, code)
 		}
 	}
-	return routes, nil
+	return visible, nil
+}
+
+// publicComponentPage is all an anonymous visitor gets of a component page:
+// its id and the compiled code that each instance of it runs on the site.
+// The source parts are left empty, and a component without compiled code is
+// left out.
+func publicComponentPage(page models.Page) (models.Page, bool) {
+	var stored struct {
+		Version    json.RawMessage `json:"version"`
+		CompiledJs string          `json:"compiledJs"`
+	}
+	if len(page.CodePreamble) == 0 || json.Unmarshal(page.CodePreamble, &stored) != nil || strings.TrimSpace(stored.CompiledJs) == "" {
+		return models.Page{}, false
+	}
+	code := map[string]any{"imports": "", "top": "", "body": "", "compiledJs": stored.CompiledJs}
+	if len(stored.Version) > 0 && string(stored.Version) != "null" {
+		code["version"] = stored.Version
+	}
+	raw, err := json.Marshal(code)
+	if err != nil {
+		return models.Page{}, false
+	}
+	return models.Page{Id: page.Id, ProjectId: page.ProjectId, Type: page.Type, CodePreamble: raw}, true
 }
 
 func (s *PageService) GetByID(ctx context.Context, pageID string) (*models.Page, error) {

@@ -7,15 +7,20 @@ import (
 	"my-go-app/pkg/utils"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/lucsky/cuid"
 )
 
 var contentItemAllowedCols = map[string]string{
-	"published": "Published",
-	"slug":      "Slug",
-	"title":     "Title",
-	"updatedAt": "UpdatedAt",
+	"published":   "Published",
+	"publishedAt": "PublishedAt",
+	"status":      "Status",
+	"data":        "Data",
+	"slug":        "Slug",
+	"title":       "Title",
+	"updatedAt":   "UpdatedAt",
 }
 
 type ContentItemHandler struct {
@@ -74,12 +79,54 @@ func (h *ContentItemHandler) Create(c fiber.Ctx) error {
 	if req.Published != nil {
 		published = *req.Published
 	}
+	statusStr := ""
+	if req.Status != nil {
+		statusStr = *req.Status
+	}
+	status, isPublished, statusErr := models.NormalizeContentStatus(statusStr, published)
+	if statusErr != nil {
+		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": statusErr.Error()})
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		for _, v := range req.Data {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				title = strings.TrimSpace(s)
+				if len(title) > 120 {
+					title = title[:120]
+				}
+				break
+			}
+		}
+		if title == "" {
+			title = "Untitled"
+		}
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		slug = models.SlugifyCollectionName(title, cuid.New())
+	}
+
+	var publishedAt *time.Time
+	if isPublished {
+		now := time.Now()
+		publishedAt = &now
+	}
+
+	data := models.JSONMap{}
+	for k, v := range req.Data {
+		data[k] = v
+	}
 
 	contentItem := &models.ContentItem{
 		ContentTypeId: contentTypeID,
-		Slug:          req.Slug,
-		Title:         req.Title,
-		Published:     published,
+		Slug:          slug,
+		Title:         title,
+		Data:          data,
+		Status:        status,
+		Published:     isPublished,
+		PublishedAt:   publishedAt,
 	}
 
 	created, err := h.contentItemService.CreateForUser(c.RequestCtx(), contentItem, req.FieldValues, userID)
@@ -103,7 +150,23 @@ func (h *ContentItemHandler) Update(c fiber.Ctx) error {
 	}
 
 	rawBody := map[string]any{}
-	utils.SetIfNotNil(rawBody, "published", req.Published)
+	if req.Status != nil {
+		status, isPublished, statusErr := models.NormalizeContentStatus(*req.Status, false)
+		if statusErr != nil {
+			return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": statusErr.Error()})
+		}
+		rawBody["status"] = status
+		rawBody["published"] = isPublished
+		if isPublished {
+			now := time.Now()
+			rawBody["publishedAt"] = &now
+		}
+	} else if req.Published != nil {
+		rawBody["published"] = *req.Published
+	}
+	if req.Data != nil {
+		rawBody["data"] = models.JSONMap(req.Data)
+	}
 	utils.SetIfNotNil(rawBody, "slug", req.Slug)
 	utils.SetIfNotNil(rawBody, "title", req.Title)
 
@@ -138,6 +201,54 @@ func (h *ContentItemHandler) Delete(c fiber.Ctx) error {
 	}
 
 	return utils.SendNoContent(c)
+}
+
+func (h *ContentItemHandler) Bulk(c fiber.Ctx) error {
+	userID, ids, err := utils.RequireUserAndParams(c, "contentTypeId")
+	if err != nil {
+		return err
+	}
+	_ = ids[0]
+
+	req := new(dto.BulkContentItemsRequest)
+	if err := c.Bind().Body(req); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	processed := 0
+	for _, itemID := range req.IDs {
+		switch req.Action {
+		case "delete":
+			if err := h.contentItemService.DeleteForUser(c.RequestCtx(), itemID, userID); err != nil {
+				return utils.RespondError(c, err, "Content item not found", "Failed to bulk delete items")
+			}
+		case "publish":
+			if _, err := h.contentItemService.UpdateForUser(c.RequestCtx(), itemID, userID, map[string]any{
+				"Status":      models.ContentStatusPublished,
+				"Published":   true,
+				"PublishedAt": &now,
+			}, nil); err != nil {
+				return utils.RespondError(c, err, "Content item not found", "Failed to bulk publish items")
+			}
+		case "unpublish":
+			if _, err := h.contentItemService.UpdateForUser(c.RequestCtx(), itemID, userID, map[string]any{
+				"Status":    models.ContentStatusDraft,
+				"Published": false,
+			}, nil); err != nil {
+				return utils.RespondError(c, err, "Content item not found", "Failed to bulk unpublish items")
+			}
+		case "archive":
+			if _, err := h.contentItemService.UpdateForUser(c.RequestCtx(), itemID, userID, map[string]any{
+				"Status":    models.ContentStatusArchived,
+				"Published": false,
+			}, nil); err != nil {
+				return utils.RespondError(c, err, "Content item not found", "Failed to bulk archive items")
+			}
+		}
+		processed++
+	}
+	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"action": req.Action, "processed": processed})
 }
 
 func (h *ContentItemHandler) ListPublic(c fiber.Ctx) error {

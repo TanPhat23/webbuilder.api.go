@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"my-go-app/internal/authz"
@@ -448,7 +450,12 @@ func publishedProject() *fkProjectRepo {
 
 func TestPageServiceGetPagesByProjectID(t *testing.T) {
 	ctx := context.Background()
-	all := []models.Page{{Id: "a", Type: "page"}, {Id: "b", Type: models.PageTypeComponent}, {Id: "c", Type: "page"}}
+	all := []models.Page{
+		{Id: "a", Type: "page"},
+		{Id: "b", Type: models.PageTypeComponent, Name: "Navbar", CodePreamble: json.RawMessage(`{"version":1,"imports":"import x","top":"const secret = 1;","body":"b","compiledJs":"return 1;"}`)},
+		{Id: "c", Type: "page"},
+		{Id: "d", Type: models.PageTypeComponent, CodePreamble: json.RawMessage(`{"imports":"","top":"","body":""}`)},
+	}
 	pages := func() *fkPageRepo {
 		return &fkPageRepo{OnListByProject: func(context.Context, string) ([]models.Page, error) { return all, nil }}
 	}
@@ -457,11 +464,23 @@ func TestPageServiceGetPagesByProjectID(t *testing.T) {
 		_, err := newPageSvc(pages(), &fkProjectRepo{}).ListByProject(ctx, "", "u")
 		wantErr(t, err, "projectId is required")
 	})
-	t.Run("anonymous callers only get routable pages", func(t *testing.T) {
+	t.Run("anonymous callers get routable pages and only the compiled code of component pages", func(t *testing.T) {
 		got, err := newPageSvc(pages(), publishedProject()).ListByProject(ctx, "p1", "")
 		wantNoErr(t, err)
-		if len(got) != 2 || got[0].Id != "a" || got[1].Id != "c" {
+		if len(got) != 3 || got[0].Id != "a" || got[1].Id != "b" || got[2].Id != "c" {
 			t.Fatalf("got %+v", got)
+		}
+		component := got[1]
+		if component.Type != models.PageTypeComponent || component.Name != "" {
+			t.Fatalf("component page = %+v", component)
+		}
+		var code map[string]any
+		if err := json.Unmarshal(component.CodePreamble, &code); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"version": float64(1), "imports": "", "top": "", "body": "", "compiledJs": "return 1;"}
+		if !reflect.DeepEqual(code, want) {
+			t.Fatalf("codePreamble = %v", code)
 		}
 	})
 	t.Run("signed-in members also get component pages", func(t *testing.T) {
@@ -470,15 +489,22 @@ func TestPageServiceGetPagesByProjectID(t *testing.T) {
 		}}
 		got, err := newPageSvc(pages(), projects).ListByProject(ctx, "p1", "u1")
 		wantNoErr(t, err)
-		if len(got) != 3 {
+		if len(got) != 4 {
 			t.Fatalf("got %+v", got)
 		}
 	})
-	t.Run("signed-in non-collaborators do not get component pages on published projects", func(t *testing.T) {
+	t.Run("signed-in non-collaborators get the same reduced component pages as anonymous callers", func(t *testing.T) {
 		got, err := newPageSvc(pages(), publishedProject()).ListByProject(ctx, "p1", "stranger")
 		wantNoErr(t, err)
-		if len(got) != 2 || got[0].Id != "a" || got[1].Id != "c" {
-			t.Fatalf("non-member received component page: %+v", got)
+		if len(got) != 3 || got[0].Id != "a" || got[1].Id != "b" || got[2].Id != "c" {
+			t.Fatalf("got %+v", got)
+		}
+		var code map[string]any
+		if err := json.Unmarshal(got[1].CodePreamble, &code); err != nil {
+			t.Fatal(err)
+		}
+		if code["top"] != "" || code["body"] != "" || code["imports"] != "" || code["compiledJs"] != "return 1;" {
+			t.Fatalf("non-member received component source: %v", code)
 		}
 	})
 	t.Run("unpublished project is hidden", func(t *testing.T) {
