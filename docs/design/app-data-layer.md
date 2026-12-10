@@ -1,0 +1,258 @@
+# App data layer (draft)
+
+Status: **draft for discussion, not implemented.** Nothing here has been built or benchmarked.
+Statements about the current code were checked on 2026-12-11; statements about Postgres behaviour
+under our pooler are assumptions until the M0 spike proves them.
+
+## 1. Goal
+
+Let a user build software, not only websites, with the editor: define their own tables, relate them,
+query them from the UI without code, protect them with permissions, and later attach server logic and
+payments on top. A shop, a CRM and an inventory tool are templates on this layer, not special features.
+
+Three kinds of user must be served by one core:
+
+- **Non-technical creators** (internal tools): templates, generated screens, no SQL visible.
+- **Business owners** (shops, portals): the same layer plus payments, orders and inventory.
+- **Developers**: the same layer with escape hatches (code mode, raw SQL, their own database).
+
+### Non-goals for this document
+
+- Server-side actions and triggers, and the payment provider interface. They sit on top of this layer
+  and get their own documents. This layer only has to leave room for them (section 9).
+- Replacing the CMS. It stays for content (blog, marketing pages).
+- Realtime collaboration on app data. Editor realtime (Redis documents) is unrelated and unchanged.
+
+## 2. What exists today
+
+- **CMS v2:** `ContentType` / `ContentField` / `ContentItem`. Item values live in a `Data` JSONB column.
+  The public list endpoint sorts only by a fixed whitelist of columns, and each list query joins
+  `ContentType` and `Project` and preloads `FieldValues.Field`. No JSON indexes were found in the
+  migrations. This is why it is not a base for transactional data (stock, orders, price filters).
+- **Access policy:** four operations, each with a mode of `none`, `public`, `authenticated`, `owner`
+  or `roles` (plus a role list). Items carry a `SiteUserId`. The new layer keeps these modes.
+- **Site users:** per-project auth through Supabase (OAuth, magic link), configured in
+  `Project.AuthConfig`. App users are not rows in our database.
+- **Workflows:** `EventWorkflow` (canvas and handlers as JSONB) linked to elements through
+  `ElementEventWorkflow`. It appears to be UI-event logic. Whether anything runs it server-side was
+  not verified.
+- **Database access:** the API talks to Postgres through PgBouncer in **transaction mode**, using
+  pgx's simple protocol (`PreferSimpleProtocol`). Migrations use goose and run under an advisory lock.
+  This matters: session state (`SET search_path`, `SET ROLE`) does not survive between statements
+  unless it is set inside the same transaction.
+- **Secrets:** an AES-256-GCM `SecretBox` with a single key, no key versioning. See
+  `docs/integration-encryption-key.md`.
+
+## 3. Decisions
+
+### D1. Where app data lives: real tables, in a separate database, one schema per app
+
+Rejected: **JSONB generic tables** (the CMS approach): slow filtering, no real constraints, unsafe
+stock updates. Rejected: **shared physical tables with an `AppId` column**: cannot give each app its
+own typed columns without falling back to JSONB or EAV.
+
+Chosen: each app gets a Postgres schema `app_<id>` holding ordinary typed tables with foreign keys,
+constraints and indexes.
+
+The app data goes in a **separate database (and cluster)** from the platform database (`Project`,
+`Element`, users, billing). Reasons: a runaway user query must not starve the editor, backups and
+retention differ, and a tenant-data incident must not reach platform tables. Config:
+`APPDATA_DATABASE_URL`, independent of `DATABASE_URL`.
+
+Every project records a `DataShardId` from day one (initially always `0`). Tens of thousands of apps
+means hundreds of thousands of relations in one catalog, which slows `pg_dump`, autovacuum and
+planning. Sharding across clusters is then a mapping change, not a rewrite.
+
+### D2. Isolation: one database role per app, set per transaction
+
+- Each app has a role `app_<id>` with `USAGE` and DML on its own schema only, and nothing else
+  (`REVOKE ALL` on `public`, no access to other schemas, `NOLOGIN`).
+- The API connects as one pooled login role that is a member of every app role. For each request it
+  opens a transaction and runs, with `SET LOCAL` so it is scoped to that transaction and safe behind a
+  transaction-mode pooler:
+
+  ```sql
+  SET LOCAL ROLE app_<id>;
+  SET LOCAL search_path = app_<id>;
+  SET LOCAL statement_timeout = '5s';
+  SET LOCAL lock_timeout = '3s';
+  SELECT set_config('app.user_id', $1, true), set_config('app.roles', $2, true);
+  ```
+
+- Generated SQL still schema-qualifies every identifier, so isolation never depends on `search_path`.
+- Per-role limits: `CONNECTION LIMIT`, a statement timeout, and a result-size cap enforced by the API.
+
+This is the highest-risk assumption in the design (section 12, M0).
+
+### D3. Names: validated slugs are the physical names
+
+Tables and columns use user-visible names constrained to `^[a-z][a-z0-9_]{0,40}$`, checked against a
+reserved-word list, and always quoted in generated SQL. No identifier is ever built from unvalidated
+input. A rename is `ALTER ... RENAME` (metadata-only in Postgres). Developers, and the bring-your-own
+database case (D9), see the same names the UI shows. Display labels are separate metadata.
+
+### D4. Metadata is the source of truth; the physical schema is derived
+
+The platform database holds the definition of each app (section 4). Editing a table in the designer
+produces a **diff**, which is compiled into migration steps and applied to the app schema, and each
+applied step is recorded in a per-app ledger with its SQL and checksum. No schema change happens any
+other way.
+
+### D5. Permissions are enforced by Postgres row-level security, generated from the rules
+
+The four-operation access policy of each table is compiled into RLS policies on that table, using the
+session values from D2:
+
+| Mode | Policy predicate |
+|---|---|
+| `none` | no policy (denied) |
+| `public` | `true` |
+| `authenticated` | `current_setting('app.user_id', true) <> ''` |
+| `owner` | `owner_id = current_setting('app.user_id', true)` |
+| `roles` | `string_to_array(current_setting('app.roles', true), ',') && ARRAY[...]` |
+
+The app role is not the table owner and tables use `FORCE ROW LEVEL SECURITY`, so no code path can
+skip the rules by mistake. The API layer does not re-implement them. The owner-only editing path (the
+person building the app) uses the same role but a separate `app.is_builder` setting that a policy can
+allow. Cross-database foreign keys to site users do not exist; `owner_id` is a plain text column that
+holds the site user id.
+
+### D6. End-user queries are structured, never raw SQL
+
+`POST /apps/:id/query` and `/apps/:id/mutate` accept JSON: a filter tree, sort, field selection,
+one-level relation expansion, aggregates, and keyset or offset pagination. A query builder compiles it
+to parameterized SQL against known columns from the metadata. Unknown columns and operators are
+rejected. The page code hook (`useTable(...)`) and the generated CRUD screens call these endpoints.
+
+Developers get a separate raw-SQL endpoint, available only to the app's builders, running under the same
+role and limits, and never exposed to app visitors.
+
+### D7. Migrations are classified by risk
+
+| Class | Examples | Behaviour |
+|---|---|---|
+| Safe | create table, add nullable column, rename, add index | applied directly; indexes use `CONCURRENTLY` (outside a transaction) |
+| Guarded | add `NOT NULL`, add unique, widen a type | pre-check against the data first; fail with the offending row count |
+| Destructive | drop column or table, narrow a type | require confirmation, show affected row count, and move to `_trash_<name>_<ts>` for 7 days before the real drop |
+
+All DDL runs with `lock_timeout` and a bounded retry, so a schema change cannot queue behind a long
+query and block the app.
+
+### D8. Relationship to the CMS
+
+The CMS is unchanged and keeps serving content. There is no automatic migration. A later tool can
+convert a collection into a table. New commerce and app templates build on tables only.
+
+### D9. A `DataSource` interface, so hosted and bring-your-own are the same thing
+
+```go
+type DataSource interface {
+    Introspect(ctx) (Schema, error)
+    Query(ctx, Query, Session) (Rows, error)
+    Mutate(ctx, Mutation, Session) (Result, error)
+    Migrate(ctx, []Step) error   // may be unsupported on external sources
+}
+```
+
+Phase 1 ships one implementation (hosted). Phase 3 adds an external Postgres source: it introspects
+existing tables into metadata, treats migrations as opt-in, stores credentials with the `SecretBox`,
+and must handle SSRF (an allowlist, no private ranges), read-only roles by default, and connection
+limits. The interface exists from the start so nothing else needs to change later.
+
+## 4. Metadata model (platform database)
+
+| Table | Key columns |
+|---|---|
+| `AppDataSource` | `ProjectId`, `ShardId`, `Kind` (hosted or external), `SchemaName`, `RoleName`, encrypted connection secret (external only) |
+| `AppTable` | `Id`, `ProjectId`, `Name` (slug), `Label`, `Access` (four-operation policy), `SoftDelete` |
+| `AppColumn` | `TableId`, `Name`, `Label`, `Type`, `Nullable`, `Default`, `Unique`, `Position`, `Config` (enum values, relation target, precision) |
+| `AppIndex` | `TableId`, columns, `Unique` |
+| `AppSchemaMigration` | `ProjectId`, `Version`, `Steps` (SQL), `Checksum`, `AppliedAt`, `Class` |
+
+Every generated table gets `id uuid primary key default gen_random_uuid()`, `created_at`,
+`updated_at`, and an optional `owner_id text`.
+
+Column types: `text`, `longtext`, `int`, `bigint`, `decimal(p,s)`, `money` (stored as `bigint` minor
+units plus a currency column), `bool`, `date`, `timestamptz`, `uuid`, `json`, `enum`, `file` (a
+reference to stored media), and `relation` (a foreign key, one-to-many; many-to-many via a generated
+join table).
+
+## 5. API surface (sketch)
+
+- `GET/POST/PATCH/DELETE /projects/:id/data/tables[/...]`: designer operations. These produce diffs;
+  `POST .../migrations/preview` returns the classified steps and row counts, `.../apply` runs them.
+- `POST /apps/:id/query`, `POST /apps/:id/mutate`: end-user data access (D6).
+- `POST /apps/:id/sql`: builders only.
+
+## 6. Editor and runtime
+
+- A **table designer** (columns, relations, access) and a **data grid** for editing rows.
+- **Generated CRUD screens** (list, detail, form) from a table's metadata, written as ordinary elements
+  so they stay editable.
+- A `useTable` hook in `site-runtime` calling the query endpoint. It must work on the sites origin and
+  must not rely on the editor context.
+- The public render path stays free of editor imports (the architecture rules already enforce this).
+
+## 7. Limits (initial, to be revisited with pricing)
+
+100 tables per app, 100 columns per table, 5,000 rows per response, `statement_timeout` 5 s for
+visitors and 30 s for builders, per-role connection limit, and per-app request rate limits.
+
+## 8. Backup and recovery
+
+Cluster-level point-in-time recovery. A per-app logical export (`pg_dump -n app_<id>`) for user
+exports and for moving an app between shards. The 7-day `_trash_` window covers user mistakes.
+
+## 9. Room left for what comes next
+
+- **Server actions** run inside one transaction through the same session setup (D2), so they obey the
+  same permissions and can use `SELECT ... FOR UPDATE` and atomic stock updates.
+- **Payments**: orders and payments are ordinary tables in a shop template, with a unique constraint on
+  the provider event id for idempotent webhooks. The provider interface is a separate document.
+- **Secrets** for integrations reuse the `SecretBox`, which needs key versioning before it holds
+  payment credentials.
+
+## 10. Risks
+
+- **Isolation bugs are the worst possible bug here.** A cross-tenant read is a data breach. Mitigation:
+  role-per-app, RLS with `FORCE`, schema-qualified SQL, and a dedicated adversarial test suite (section 11).
+- **Catalog growth and noisy neighbours** at scale: shard id from day one, per-role limits.
+- **Pooler behaviour:** `SET LOCAL ROLE` under PgBouncer transaction mode is assumed to work and has not
+  been tested here.
+- **DDL on live apps** can lock tables: bounded `lock_timeout`, risk classes (D7).
+- **Scope.** This is a platform, not a feature. Phase 1 below is deliberately only the data layer.
+
+## 11. Testing
+
+- A Postgres **service container in CI**. The Go CI added on 2026-12-10 runs `go test` without a
+  database, so none of this can be tested there yet.
+- **Isolation tests:** with two apps, every query and mutation path, including malformed filters and
+  every column type, must fail to read or write the other app. This suite gates every merge touching
+  this area.
+- Migration tests against real Postgres for each class in D7, including a concurrent-lock case.
+- Query builder fuzzing: random filter trees must always produce parameterized SQL.
+
+## 12. Plan
+
+- **M0, spike:** provision the app database, create an app schema and role, run `SET LOCAL ROLE` plus RLS
+  through PgBouncer in transaction mode, and measure overhead. **Exit:** it works and the overhead is
+  acceptable, or this design changes (the fallback is schema-qualified SQL with API-enforced
+  permissions, and no RLS).
+- **M1, metadata and migrations:** the tables in section 4, the diff engine, risk classes, the ledger.
+- **M2, query and permissions:** the structured query builder, RLS generation, the isolation suite.
+- **M3, editor:** table designer, data grid, generated CRUD screens, `useTable`.
+- **M4, first template:** a shop schema (products, variants, inventory, orders, payments) built entirely
+  on M1 to M3, as the proof that the layer is enough.
+
+Phases after this: server actions and the payment interface, then bring-your-own database (D9).
+
+## 13. Open questions
+
+1. Which Postgres host for the app database (a second Railway Postgres, or something else)? It decides
+   how we get PITR, and how many roles and schemas we can run.
+2. Do we expose raw SQL to builders at all in phase 1, or only after the isolation suite is mature?
+3. Plan limits and pricing (rows, tables, requests).
+4. Soft delete by default, or opt in per table?
+5. Do app users need to be queryable as a table (a profile table keyed by site user id), and who owns
+   that mapping?
+6. Do we need regional data placement (for example data kept in Vietnam)?
