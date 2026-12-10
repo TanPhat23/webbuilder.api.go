@@ -66,15 +66,43 @@ func isPublicRoute(c fiber.Ctx) bool {
 	if method == fiber.MethodPost && path == "/api/v1/preview/exchange" {
 		return true
 	}
-	if (method == fiber.MethodPost || method == fiber.MethodDelete) && strings.HasPrefix(path, "/api/v1/public/projects/") {
+	if (method == fiber.MethodPost || method == fiber.MethodDelete || method == fiber.MethodPatch) && strings.HasPrefix(path, "/api/v1/public/projects/") {
 		rest := strings.TrimPrefix(path, "/api/v1/public/projects/")
 		parts := strings.Split(rest, "/")
+		if isAppDataVisitorRoute(method, parts) {
+			return true
+		}
 		if method == fiber.MethodPost && len(parts) == 4 && parts[0] != "" && parts[1] == "collections" && parts[2] != "" && parts[3] == "items" {
 			return true
 		}
 		if method == fiber.MethodDelete && len(parts) == 5 && parts[0] != "" && parts[1] == "collections" && parts[2] != "" && parts[3] == "items" && parts[4] != "" {
 			return true
 		}
+	}
+	return false
+}
+
+// isAppDataVisitorRoute matches exactly the visitor routes of the app data layer, given the path
+// below /api/v1/public/projects/ split on "/":
+//
+//	POST   <project>/app-data/query
+//	POST   <project>/app-data/tables/<table>/rows
+//	PATCH  <project>/app-data/tables/<table>/rows/<id>
+//	DELETE <project>/app-data/tables/<table>/rows/<id>
+//
+// These carry the visitor's own identity and the database decides what it may do, so they skip
+// the builder login. Any other shape stays closed.
+func isAppDataVisitorRoute(method string, parts []string) bool {
+	if len(parts) < 3 || parts[0] == "" || parts[1] != "app-data" {
+		return false
+	}
+	switch {
+	case method == fiber.MethodPost && len(parts) == 3:
+		return parts[2] == "query"
+	case method == fiber.MethodPost && len(parts) == 5:
+		return parts[2] == "tables" && parts[3] != "" && parts[4] == "rows"
+	case (method == fiber.MethodPatch || method == fiber.MethodDelete) && len(parts) == 6:
+		return parts[2] == "tables" && parts[3] != "" && parts[4] == "rows" && parts[5] != ""
 	}
 	return false
 }
