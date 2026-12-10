@@ -625,8 +625,10 @@ type fkContentItemRepo struct {
 	OnListByContentType func(ctx context.Context, contentTypeID string) ([]models.ContentItem, error)
 	OnGetByID           func(ctx context.Context, id string) (*models.ContentItem, error)
 	OnGetBySlug         func(ctx context.Context, contentTypeID string, slug string) (*models.ContentItem, error)
-	OnListPublic        func(ctx context.Context, contentTypeID string, limit int, sortBy string, sortOrder string) ([]models.ContentItem, error)
-	OnCreate            func(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
+	OnListPublic          func(ctx context.Context, contentTypeID string, limit int, sortBy string, sortOrder string) ([]models.ContentItem, error)
+	OnListScopedPublic    func(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error)
+	OnDeleteOwnedBySiteUser func(ctx context.Context, contentTypeID, itemID, siteUserID string) error
+	OnCreate              func(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
 	OnUpdate            func(ctx context.Context, id string, updates map[string]any, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
 	OnDelete            func(ctx context.Context, id string) error
 }
@@ -661,6 +663,22 @@ func (f *fkContentItemRepo) ListPublic(ctx context.Context, contentTypeID string
 		panic("fkContentItemRepo: unexpected call to ListPublic")
 	}
 	return f.OnListPublic(ctx, contentTypeID, limit, sortBy, sortOrder)
+}
+
+func (f *fkContentItemRepo) ListScopedPublic(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error) {
+	f.Calls = append(f.Calls, "ListScopedPublic")
+	if f.OnListScopedPublic == nil {
+		panic("fkContentItemRepo: unexpected call to ListScopedPublic")
+	}
+	return f.OnListScopedPublic(ctx, contentTypeID, limit, offset, sortBy, sortOrder, siteUserID)
+}
+
+func (f *fkContentItemRepo) DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error {
+	f.Calls = append(f.Calls, "DeleteOwnedBySiteUser")
+	if f.OnDeleteOwnedBySiteUser == nil {
+		panic("fkContentItemRepo: unexpected call to DeleteOwnedBySiteUser")
+	}
+	return f.OnDeleteOwnedBySiteUser(ctx, contentTypeID, itemID, siteUserID)
 }
 
 func (f *fkContentItemRepo) Create(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error) {

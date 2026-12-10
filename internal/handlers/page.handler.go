@@ -8,6 +8,7 @@ import (
 	"my-go-app/internal/models"
 	"my-go-app/internal/repositories"
 	"my-go-app/internal/services"
+	"my-go-app/internal/siteauth"
 	"my-go-app/pkg/utils"
 	"time"
 
@@ -51,16 +52,23 @@ func (h *PageHandler) Delete(c fiber.Ctx) error {
 	return utils.SendNoContent(c)
 }
 
+func redactProtectedPageSecrets(page *models.Page) {
+	if page != nil && (page.RequireAuth || len(page.AllowedRoles) > 0) {
+		page.CodePreamble = nil
+		page.Logic = nil
+	}
+}
+
 func (h *PageHandler) ListByProject(c fiber.Ctx) error {
 	userID, _ := c.Locals("userId").(string)
-	return h.listByProject(c, userID)
+	return h.listByProject(c, userID, true)
 }
 
 func (h *PageHandler) ListPublic(c fiber.Ctx) error {
-	return h.listByProject(c, "")
+	return h.listByProject(c, "", siteauth.HasValidInternalSecret(c.Get(siteauth.HeaderSiteInternalSecret)))
 }
 
-func (h *PageHandler) listByProject(c fiber.Ctx, userID string) error {
+func (h *PageHandler) listByProject(c fiber.Ctx, userID string, includeProtectedSecrets bool) error {
 	ids, err := utils.RequireParams(c, "projectid")
 	if err != nil {
 		return err
@@ -70,6 +78,11 @@ func (h *PageHandler) listByProject(c fiber.Ctx, userID string) error {
 	pages, err := h.pageService.ListByProject(c.RequestCtx(), projectID, userID)
 	if err != nil {
 		return utils.RespondError(c, err, "Project not found", "Failed to retrieve pages")
+	}
+	if !includeProtectedSecrets {
+		for i := range pages {
+			redactProtectedPageSecrets(&pages[i])
+		}
 	}
 
 	return utils.SendJSON(c, fiber.StatusOK, pages)
@@ -219,6 +232,9 @@ func (h *PageHandler) Update(c fiber.Ctx) error {
 		rawBody["styles"] = req.Styles
 	}
 	utils.SetIfNotNil(rawBody, "requireAuth", req.RequireAuth)
+	if req.RequireAuth != nil && !*req.RequireAuth && req.AllowedRoles == nil {
+		rawBody["allowedRoles"] = models.StringSlice{}
+	}
 	if req.AllowedRoles != nil {
 		normalizedRoles, roleErr := models.NormalizeAllowedRoles(req.AllowedRoles)
 		if roleErr != nil {

@@ -177,17 +177,21 @@ func TestContentTypeCreateErrors(t *testing.T) {
 
 func TestContentTypeUpdateSuccess(t *testing.T) {
 	ctx := context.Background()
-	row := []driver.Value{"ct1", "Renamed", nil}
+	projID := "proj-1"
+	row := []driver.Value{"ct1", "Renamed", &projID}
 	db, f := newFakeDB(t)
-	contentTypeCount(f, 1).once()
-	contentTypeCount(f, 0)
+	f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, row).once()
+	contentTypeCount(f, 0).once()
 	f.onExec("UPDATE", 1)
-	f.on(contentTypeSelect, contentTypeCols, row)
+	f.on(contentTypeSelect, contentTypeCols, []driver.Value{"ct1", "Renamed", nil})
 	updates := map[string]any{"name": "Renamed"}
 	got, err := contentTypeNew(db).Update(ctx, "ct1", updates)
 	assertContentTypeNoErr(t, err)
 	if got.Name != "Renamed" || !f.sawQuery("UPDATE", "ContentType") {
 		t.Fatalf("got=%+v queries=%v", got, f.queries)
+	}
+	if !f.sawQuery(`"ProjectId" =`) {
+		t.Fatalf("expected Update duplicate-name check scoped by ProjectId, got %v", f.queries)
 	}
 	if _, ok := updates["UpdatedAt"].(time.Time); !ok {
 		t.Error("UpdatedAt must be added")
@@ -198,25 +202,38 @@ func TestContentTypeUpdateNoNameAndErrors(t *testing.T) {
 	ctx := context.Background()
 	row := []driver.Value{"ct1", "Renamed", nil}
 	db, f := newFakeDB(t)
-	contentTypeCount(f, 1)
+	f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, []driver.Value{"ct1", "Old", nil}).once()
 	f.onExec("UPDATE", 1)
 	f.on(contentTypeSelect, contentTypeCols, row)
 	_, err := contentTypeNew(db).Update(ctx, "ct1", map[string]any{"Description": "d"})
 	assertContentTypeNoErr(t, err)
-	assertSingleCountQuery(t, f.queries)
+	assertNoCountQueries(t, f.queries)
 
 	for _, tc := range []struct {
 		setup   func(*fakeDB)
 		updates map[string]any
 		want    error
 	}{
-		{func(f *fakeDB) { contentTypeCount(f, 0) }, map[string]any{"a": 1}, ErrContentTypeNotFound},
-		{func(f *fakeDB) { f.onErr("count(*)", errContentTypeBoom) }, map[string]any{"a": 1}, errContentTypeBoom},
-		{func(f *fakeDB) { contentTypeCount(f, 1) }, map[string]any{"name": "Taken"}, ErrContentTypeDuplicate},
-		{func(f *fakeDB) { contentTypeCount(f, 1).once(); f.onErr("count(*)", errContentTypeBoom) }, map[string]any{"name": "x"}, errContentTypeBoom},
-		{func(f *fakeDB) { contentTypeCount(f, 1); f.onErr("UPDATE", errContentTypeBoom) }, map[string]any{"Description": "d"}, errContentTypeBoom},
+		{func(f *fakeDB) {}, map[string]any{"a": 1}, ErrContentTypeNotFound},
+		{func(f *fakeDB) { f.onErr(contentTypeSelect, errContentTypeBoom) }, map[string]any{"a": 1}, errContentTypeBoom},
 		{func(f *fakeDB) {
+			f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, []driver.Value{"ct1", "Old", nil})
 			contentTypeCount(f, 1)
+		}, map[string]any{"name": "Taken"}, ErrContentTypeDuplicate},
+		{func(f *fakeDB) {
+			f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, []driver.Value{"ct1", "Old", nil})
+			contentTypeCount(f, 1)
+		}, map[string]any{"slug": "taken"}, ErrContentTypeDuplicate},
+		{func(f *fakeDB) {
+			f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, []driver.Value{"ct1", "Old", nil})
+			f.onErr("count(*)", errContentTypeBoom)
+		}, map[string]any{"name": "x"}, errContentTypeBoom},
+		{func(f *fakeDB) {
+			f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, []driver.Value{"ct1", "Old", nil})
+			f.onErr("UPDATE", errContentTypeBoom)
+		}, map[string]any{"Description": "d"}, errContentTypeBoom},
+		{func(f *fakeDB) {
+			f.on(contentTypeSelect, []string{"Id", "Name", "ProjectId"}, []driver.Value{"ct1", "Old", nil}).once()
 			f.onExec("UPDATE", 1)
 			f.onErr(contentTypeSelect, errContentTypeBoom)
 		}, map[string]any{"Description": "d"}, errContentTypeBoom},
@@ -228,16 +245,12 @@ func TestContentTypeUpdateNoNameAndErrors(t *testing.T) {
 	}
 }
 
-func assertSingleCountQuery(t *testing.T, queries []string) {
+func assertNoCountQueries(t *testing.T, queries []string) {
 	t.Helper()
-	n := 0
 	for _, q := range queries {
 		if strings.Contains(q, "count(*)") {
-			n++
+			t.Errorf("unexpected count query: %s", q)
 		}
-	}
-	if n != 1 {
-		t.Errorf("want only the existence count, got %d", n)
 	}
 }
 

@@ -33,12 +33,13 @@ func (s *PageService) ListByProject(ctx context.Context, projectID, userID strin
 		return nil, errors.New("projectId is required")
 	}
 
-	if err := ensureProjectVisible(ctx, s.projectRepo, projectID, userID); err != nil {
+	isMember, err := resolveProjectVisibility(ctx, s.projectRepo, projectID, userID)
+	if err != nil {
 		return nil, err
 	}
 
 	pages, err := s.pageRepo.ListByProject(ctx, projectID)
-	if err != nil || userID != "" {
+	if err != nil || isMember {
 		return pages, err
 	}
 

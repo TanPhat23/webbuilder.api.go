@@ -170,6 +170,10 @@ type ContentItemRepositoryInterface interface {
 	GetBySlug(ctx context.Context, contentTypeID, slug string) (*models.ContentItem, error)
 	// ListPublic retrieves public content items with pagination and sorting
 	ListPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder string) ([]models.ContentItem, error)
+	// ListScopedPublic retrieves collection items with optional owner scoping and SQL pagination
+	ListScopedPublic(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error)
+	// DeleteOwnedBySiteUser deletes an item owned by siteUserID in contentTypeID
+	DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error
 	// Create creates a new content item with field values
 	Create(ctx context.Context, ci *models.ContentItem, fieldValues []models.ContentFieldValue) (*models.ContentItem, error)
 	// Update updates a content item and its field values

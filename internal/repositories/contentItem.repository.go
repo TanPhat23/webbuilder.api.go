@@ -7,6 +7,7 @@ import (
 	"my-go-app/internal/models"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
 )
@@ -75,6 +76,10 @@ func (r *ContentItemRepository) Create(ctx context.Context, ci *models.ContentIt
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := gorm.G[models.ContentItem](tx).Create(ctx, ci); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return ErrContentItemDuplicate
+			}
 			return fmt.Errorf("failed to create content item: %w", err)
 		}
 		return insertContentFieldValues(ctx, tx, ci.Id, fieldValues)
@@ -152,6 +157,10 @@ func applyContentItemUpdates(ctx context.Context, tx *gorm.DB, existing *models.
 
 	updates["UpdatedAt"] = time.Now()
 	if err := tx.Model(&models.ContentItem{}).Where("\"Id\" = ?", existing.Id).Updates(updates).Error; err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrContentItemDuplicate
+		}
 		return fmt.Errorf("failed to update content item: %w", err)
 	}
 	return nil
@@ -235,44 +244,75 @@ var publicContentItemOrders = map[string]map[string]string{
 	},
 }
 
-func (r *ContentItemRepository) ListPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder string) ([]models.ContentItem, error) {
+func (r *ContentItemRepository) listProjectItems(
+	ctx context.Context,
+	contentTypeID string,
+	limit, offset int,
+	sortBy, sortOrder string,
+	requirePublicRead, countTotal bool,
+	siteUserID string,
+) ([]models.ContentItem, int, error) {
 	if contentTypeID == "" {
-		return nil, errors.New("contentTypeID is required")
+		return nil, 0, errors.New("contentTypeID is required")
 	}
 
-	// Validate and set defaults
 	if limit <= 0 || limit > MaxPageSize {
 		limit = DefaultPageSize
 	}
-
-	// Validate sort order
+	if offset < 0 {
+		offset = 0
+	}
 	if sortOrder != "asc" && sortOrder != "desc" {
 		sortOrder = "desc"
 	}
-
-	// Validate sort by field using static order expressions
 	orderDirs, ok := publicContentItemOrders[sortBy]
 	if !ok {
 		orderDirs = publicContentItemOrders["CreatedAt"]
 	}
 	orderExpr := orderDirs[sortOrder]
 
-	var contentItems []models.ContentItem
-	err := r.db.WithContext(ctx).
+	baseQuery := r.db.WithContext(ctx).
 		Model(&models.ContentItem{}).
 		Joins(`JOIN public."ContentType" ON public."ContentType"."Id" = public."ContentItem"."ContentTypeId" JOIN public."Project" ON public."Project"."Id" = public."ContentType"."ProjectId"`).
-		Where(`public."ContentItem"."ContentTypeId" = ? AND public."ContentItem"."Published" = ? AND public."ContentType"."PublicRead" = true AND public."Project"."Published" = true AND public."Project"."DeletedAt" IS NULL`, contentTypeID, true).
-		Preload("FieldValues.Field").
-		Preload("ContentType").
-		Order(orderExpr).
-		Limit(limit).
-		Find(&contentItems).Error
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to get public content items: %w", err)
+		Where(`public."ContentItem"."ContentTypeId" = ? AND public."ContentItem"."Published" = ? AND public."Project"."Published" = true AND public."Project"."DeletedAt" IS NULL`, contentTypeID, true)
+	if requirePublicRead {
+		baseQuery = baseQuery.Where(`public."ContentType"."PublicRead" = true AND public."ContentType"."OwnerScoped" = false`)
+	}
+	if siteUserID != "" {
+		baseQuery = baseQuery.Where(`public."ContentItem"."SiteUserId" = ?`, siteUserID)
 	}
 
-	return contentItems, nil
+	var total int64
+	if countTotal {
+		if err := baseQuery.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+			return nil, 0, fmt.Errorf("failed to count scoped content items: %w", err)
+		}
+	}
+
+	dataQuery := baseQuery.Session(&gorm.Session{}).
+		Preload("FieldValues.Field").
+		Preload("ContentType").
+		Order(orderExpr)
+	if offset > 0 {
+		dataQuery = dataQuery.Offset(offset)
+	}
+
+	var contentItems []models.ContentItem
+	err := dataQuery.
+		Limit(limit).
+		Find(&contentItems).Error
+	if err != nil {
+		if requirePublicRead && siteUserID == "" {
+			return nil, 0, fmt.Errorf("failed to get public content items: %w", err)
+		}
+		return nil, 0, fmt.Errorf("failed to get scoped content items: %w", err)
+	}
+	return contentItems, int(total), nil
+}
+
+func (r *ContentItemRepository) ListPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder string) ([]models.ContentItem, error) {
+	items, _, err := r.listProjectItems(ctx, contentTypeID, limit, 0, sortBy, sortOrder, true, false, "")
+	return items, err
 }
 
 func (r *ContentItemRepository) GetBySlug(ctx context.Context, contentTypeID, slug string) (*models.ContentItem, error) {
@@ -296,40 +336,8 @@ func (r *ContentItemRepository) GetBySlug(ctx context.Context, contentTypeID, sl
 	return &contentItem, nil
 }
 
-func (r *ContentItemRepository) ListScopedPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, error) {
-	if contentTypeID == "" {
-		return nil, errors.New("contentTypeID is required")
-	}
-	if limit <= 0 || limit > MaxPageSize {
-		limit = DefaultPageSize
-	}
-	if sortOrder != "asc" && sortOrder != "desc" {
-		sortOrder = "desc"
-	}
-	orderDirs, ok := publicContentItemOrders[sortBy]
-	if !ok {
-		orderDirs = publicContentItemOrders["CreatedAt"]
-	}
-	orderExpr := orderDirs[sortOrder]
-
-	query := r.db.WithContext(ctx).
-		Model(&models.ContentItem{}).
-		Joins(`JOIN public."ContentType" ON public."ContentType"."Id" = public."ContentItem"."ContentTypeId" JOIN public."Project" ON public."Project"."Id" = public."ContentType"."ProjectId"`).
-		Where(`public."ContentItem"."ContentTypeId" = ? AND public."ContentItem"."Published" = ? AND public."Project"."Published" = true AND public."Project"."DeletedAt" IS NULL`, contentTypeID, true)
-	if siteUserID != "" {
-		query = query.Where(`public."ContentItem"."SiteUserId" = ?`, siteUserID)
-	}
-	var contentItems []models.ContentItem
-	err := query.
-		Preload("FieldValues.Field").
-		Preload("ContentType").
-		Order(orderExpr).
-		Limit(limit).
-		Find(&contentItems).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get scoped content items: %w", err)
-	}
-	return contentItems, nil
+func (r *ContentItemRepository) ListScopedPublic(ctx context.Context, contentTypeID string, limit, offset int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, int, error) {
+	return r.listProjectItems(ctx, contentTypeID, limit, offset, sortBy, sortOrder, false, true, siteUserID)
 }
 
 func (r *ContentItemRepository) DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error {

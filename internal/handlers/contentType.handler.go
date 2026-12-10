@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"errors"
 	"my-go-app/internal/dto"
 	"my-go-app/internal/models"
+	"my-go-app/internal/repositories"
 	"my-go-app/internal/services"
 	"my-go-app/pkg/utils"
 
@@ -69,7 +71,18 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 		projectID = &queryProjectID
 	}
 
-	publicRead := true
+	readRoles, err := models.NormalizeAllowedRoles(req.AllowedReadRoles)
+	if err != nil {
+		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
+	}
+	createRoles, err := models.NormalizeAllowedRoles(req.AllowedCreateRoles)
+	if err != nil {
+		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
+	}
+
+	authRead := req.AuthRead != nil && *req.AuthRead
+	ownerScoped := req.OwnerScoped != nil && *req.OwnerScoped
+	publicRead := !authRead && !ownerScoped && len(readRoles) == 0
 	if req.PublicRead != nil {
 		publicRead = *req.PublicRead
 	}
@@ -88,14 +101,6 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 	slug := ""
 	if req.Slug != nil {
 		slug = *req.Slug
-	}
-	readRoles, err := models.NormalizeAllowedRoles(req.AllowedReadRoles)
-	if err != nil {
-		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
-	}
-	createRoles, err := models.NormalizeAllowedRoles(req.AllowedCreateRoles)
-	if err != nil {
-		return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})
 	}
 
 	kind, err := models.NormalizeCollectionKind("")
@@ -118,9 +123,9 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 		PublicCreate:       publicCreate,
 		DefaultPublished:   defaultPublished,
 		RateLimitPerMin:    rateLimit,
-		AuthRead:           req.AuthRead != nil && *req.AuthRead,
+		AuthRead:           authRead,
 		AuthCreate:         req.AuthCreate != nil && *req.AuthCreate,
-		OwnerScoped:        req.OwnerScoped != nil && *req.OwnerScoped,
+		OwnerScoped:        ownerScoped,
 		AllowedReadRoles:   readRoles,
 		AllowedCreateRoles: createRoles,
 	}
@@ -129,6 +134,9 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 	}
 
 	created, err := h.contentTypeService.CreateForUser(c.RequestCtx(), contentType, userID)
+	if errors.Is(err, repositories.ErrContentTypeDuplicate) {
+		return utils.SendError(c, fiber.StatusConflict, err.Error(), err, userID)
+	}
 	if err != nil {
 		return utils.RespondError(c, err, "Project not found", "Failed to create content type")
 	}
@@ -221,6 +229,9 @@ func (h *ContentTypeHandler) Update(c fiber.Ctx) error {
 	}
 
 	updated, err := h.contentTypeService.PatchForUser(c.RequestCtx(), id, userID, updates)
+	if errors.Is(err, repositories.ErrContentTypeDuplicate) {
+		return utils.SendError(c, fiber.StatusConflict, err.Error(), err, userID)
+	}
 	if err != nil {
 		return utils.RespondError(c, err, "Content type not found", "Failed to update content type")
 	}

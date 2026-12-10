@@ -493,6 +493,20 @@ func TestPageServiceGetPagesByProjectID(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
+	t.Run("signed-in non-collaborators get the same reduced component pages as anonymous callers", func(t *testing.T) {
+		got, err := newPageSvc(pages(), publishedProject()).ListByProject(ctx, "p1", "stranger")
+		wantNoErr(t, err)
+		if len(got) != 3 || got[0].Id != "a" || got[1].Id != "b" || got[2].Id != "c" {
+			t.Fatalf("got %+v", got)
+		}
+		var code map[string]any
+		if err := json.Unmarshal(got[1].CodePreamble, &code); err != nil {
+			t.Fatal(err)
+		}
+		if code["top"] != "" || code["body"] != "" || code["imports"] != "" || code["compiledJs"] != "return 1;" {
+			t.Fatalf("non-member received component source: %v", code)
+		}
+	})
 	t.Run("unpublished project is hidden", func(t *testing.T) {
 		projects := &fkProjectRepo{OnGetPublicByID: func(context.Context, string) (*models.Project, error) { return nil, nil }}
 		pr := pages()

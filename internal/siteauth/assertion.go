@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -16,9 +18,11 @@ import (
 )
 
 const (
-	HeaderSiteUserAssertion = "X-Site-User-Assertion"
-	HeaderSiteAuthToken     = "X-Site-Auth-Token"
-	maxAssertionSkewSeconds = 300
+	HeaderSiteUserAssertion  = "X-Site-User-Assertion"
+	HeaderSiteAuthToken      = "X-Site-Auth-Token"
+	HeaderSiteInternalSecret = "X-Site-Internal-Secret"
+	maxAssertionSkewSeconds  = 300
+	maxSupabaseBodyBytes     = 1 << 20
 )
 
 var (
@@ -43,6 +47,16 @@ func ResolveInternalSecret() string {
 		return s
 	}
 	return strings.TrimSpace(os.Getenv("PREVIEW_INTERNAL_SECRET"))
+}
+
+// HasValidInternalSecret checks candidate against ResolveInternalSecret in constant time.
+func HasValidInternalSecret(candidate string) bool {
+	secret := ResolveInternalSecret()
+	provided := strings.TrimSpace(candidate)
+	if secret == "" || provided == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(secret)) == 1
 }
 
 func SignAssertion(visitor SiteVisitor, secret string, ttl time.Duration, now time.Time) (string, error) {
@@ -144,7 +158,7 @@ func VerifySupabaseToken(
 		Role        string         `json:"role"`
 		AppMetadata map[string]any `json:"app_metadata"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.ID == "" {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSupabaseBodyBytes)).Decode(&body); err != nil || body.ID == "" {
 		return nil, ErrInvalidSiteAuth
 	}
 
@@ -157,7 +171,8 @@ func VerifySupabaseToken(
 }
 
 func HasAnyRole(visitor *SiteVisitor, allowed []string) bool {
-	if len(allowed) == 0 {
+	required := normalizeVisitorRoles(allowed)
+	if len(required) == 0 {
 		return visitor != nil
 	}
 	if visitor == nil || len(visitor.Roles) == 0 {
@@ -165,10 +180,13 @@ func HasAnyRole(visitor *SiteVisitor, allowed []string) bool {
 	}
 	roleSet := make(map[string]struct{}, len(visitor.Roles))
 	for _, r := range visitor.Roles {
-		roleSet[strings.ToLower(strings.TrimSpace(r))] = struct{}{}
+		clean := strings.ToLower(strings.TrimSpace(r))
+		if clean != "" {
+			roleSet[clean] = struct{}{}
+		}
 	}
-	for _, want := range allowed {
-		if _, ok := roleSet[strings.ToLower(strings.TrimSpace(want))]; ok {
+	for _, want := range required {
+		if _, ok := roleSet[want]; ok {
 			return true
 		}
 	}
@@ -181,12 +199,15 @@ func extractRolesFromSupabase(topRole string, appMeta map[string]any) []string {
 		if single, ok := appMeta["role"].(string); ok {
 			candidates = append(candidates, single)
 		}
-		if rawList, ok := appMeta["roles"].([]any); ok {
+		switch rawList := appMeta["roles"].(type) {
+		case []any:
 			for _, item := range rawList {
 				if s, ok := item.(string); ok {
 					candidates = append(candidates, s)
 				}
 			}
+		case []string:
+			candidates = append(candidates, rawList...)
 		}
 	}
 	if topRole != "" {

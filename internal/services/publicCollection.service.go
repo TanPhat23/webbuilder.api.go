@@ -26,11 +26,6 @@ var (
 	ErrCollectionForbidden            = errors.New("you do not have the required role for this collection")
 )
 
-type ScopedCollectionItemRepository interface {
-	ListScopedPublic(ctx context.Context, contentTypeID string, limit int, sortBy, sortOrder, siteUserID string) ([]models.ContentItem, error)
-	DeleteOwnedBySiteUser(ctx context.Context, contentTypeID, itemID, siteUserID string) error
-}
-
 type ValidationError struct {
 	Fields map[string]string
 }
@@ -54,7 +49,6 @@ type PublicSubmitResult struct {
 	CreatedAt time.Time `json:"createdAt,omitempty"`
 }
 
-// ItemEventEmitter is implemented by WebhookService in Task 4.
 type ItemEventEmitter interface {
 	EmitItemEvent(ctx context.Context, projectID string, ct *models.ContentType, event string, item *models.ContentItem)
 }
@@ -167,31 +161,60 @@ func (s *PublicCollectionService) ListPublicItems(ctx context.Context, projectID
 }
 
 func authorizeCollectionRead(ct *models.ContentType, visitor *siteauth.SiteVisitor) (string, error) {
+	if !ct.PublicRead && !ct.AuthRead {
+		return "", ErrCollectionPublicReadDisabled
+	}
 	if ct.OwnerScoped {
-		if visitor == nil {
+		if visitor == nil || visitor.UserID == "" {
 			return "", ErrCollectionAuthRequired
 		}
-		if !ct.PublicRead && !ct.AuthRead {
-			return "", ErrCollectionPublicReadDisabled
-		}
-		if !ct.PublicRead && len(ct.AllowedReadRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedReadRoles) {
+		if len(ct.AllowedReadRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedReadRoles) {
 			return "", ErrCollectionForbidden
 		}
 		return visitor.UserID, nil
 	}
-	if ct.PublicRead {
+	if ct.PublicRead && len(ct.AllowedReadRoles) == 0 {
 		return "", nil
 	}
-	if !ct.AuthRead {
-		return "", ErrCollectionPublicReadDisabled
-	}
-	if visitor == nil {
+	if visitor == nil || visitor.UserID == "" {
 		return "", ErrCollectionAuthRequired
 	}
 	if len(ct.AllowedReadRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedReadRoles) {
 		return "", ErrCollectionForbidden
 	}
 	return "", nil
+}
+
+func authorizeCollectionCreate(ct *models.ContentType, visitor *siteauth.SiteVisitor) error {
+	if ct.PublicCreate {
+		return nil
+	}
+	if !ct.AuthCreate {
+		return ErrCollectionPublicCreateDisabled
+	}
+	if visitor == nil || visitor.UserID == "" {
+		return ErrCollectionAuthRequired
+	}
+	if len(ct.AllowedCreateRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedCreateRoles) {
+		return ErrCollectionForbidden
+	}
+	return nil
+}
+
+func authorizeCollectionOwnerDelete(ct *models.ContentType, visitor *siteauth.SiteVisitor) error {
+	if visitor == nil || visitor.UserID == "" {
+		return ErrCollectionAuthRequired
+	}
+	if !ct.OwnerScoped || (!ct.AuthRead && !ct.AuthCreate) {
+		return ErrCollectionForbidden
+	}
+	if ct.AuthRead && len(ct.AllowedReadRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedReadRoles) {
+		return ErrCollectionForbidden
+	}
+	if !ct.AuthRead && ct.AuthCreate && len(ct.AllowedCreateRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedCreateRoles) {
+		return ErrCollectionForbidden
+	}
+	return nil
 }
 
 func (s *PublicCollectionService) ListItemsForVisitor(ctx context.Context, projectID, collectionSlugOrID string, limit, offset int, sortBy, sortOrder string, visitor *siteauth.SiteVisitor) (*PublicItemsPage, error) {
@@ -216,32 +239,9 @@ func (s *PublicCollectionService) ListItemsForVisitor(ctx context.Context, proje
 		offset = maxPublicCollectionOffset
 	}
 
-	var items []models.ContentItem
-	if scopedRepo, ok := s.contentItemRepo.(ScopedCollectionItemRepository); ok && (!ct.PublicRead || siteUserFilter != "") {
-		items, err = scopedRepo.ListScopedPublic(ctx, ct.Id, limit+offset, sortBy, sortOrder, siteUserFilter)
-	} else {
-		items, err = s.contentItemRepo.ListPublic(ctx, ct.Id, limit+offset, sortBy, sortOrder)
-		if err == nil && siteUserFilter != "" {
-			filtered := make([]models.ContentItem, 0, len(items))
-			for i := range items {
-				if items[i].SiteUserId != nil && *items[i].SiteUserId == siteUserFilter {
-					filtered = append(filtered, items[i])
-				}
-			}
-			items = filtered
-		}
-	}
+	items, total, err := s.contentItemRepo.ListScopedPublic(ctx, ct.Id, limit, offset, sortBy, sortOrder, siteUserFilter)
 	if err != nil {
 		return nil, err
-	}
-	total := len(items)
-	if offset >= len(items) {
-		items = []models.ContentItem{}
-	} else {
-		items = items[offset:]
-		if len(items) > limit {
-			items = items[:limit]
-		}
 	}
 
 	flattened := make([]map[string]any, 0, len(items))
@@ -287,16 +287,8 @@ func (s *PublicCollectionService) SubmitItemForVisitor(ctx context.Context, proj
 	if err != nil {
 		return nil, err
 	}
-	if !ct.PublicCreate {
-		if !ct.AuthCreate {
-			return nil, ErrCollectionPublicCreateDisabled
-		}
-		if visitor == nil {
-			return nil, ErrCollectionAuthRequired
-		}
-		if len(ct.AllowedCreateRoles) > 0 && !siteauth.HasAnyRole(visitor, ct.AllowedCreateRoles) {
-			return nil, ErrCollectionForbidden
-		}
+	if err := authorizeCollectionCreate(ct, visitor); err != nil {
+		return nil, err
 	}
 
 	limitKey := ct.Id + ":" + clientIP
@@ -304,7 +296,6 @@ func (s *PublicCollectionService) SubmitItemForVisitor(ctx context.Context, proj
 		return nil, ErrCollectionRateLimited
 	}
 
-	// Silent honeypot check: accept without writing or firing webhooks.
 	if hp, ok := raw["_hp"].(string); ok && strings.TrimSpace(hp) != "" {
 		return &PublicSubmitResult{ID: "ok", Accepted: true}, nil
 	}
@@ -352,7 +343,6 @@ func (s *PublicCollectionService) SubmitItemForVisitor(ctx context.Context, proj
 	}
 
 	if s.emitter != nil {
-		// Ensure Field.Name is populated on FieldValues for webhook payload flattening.
 		fieldByID := make(map[string]models.ContentField, len(ct.Fields))
 		for _, f := range ct.Fields {
 			fieldByID[f.Id] = f
@@ -503,20 +493,10 @@ func (s *PublicCollectionService) DeleteItemForVisitor(ctx context.Context, proj
 	if err != nil {
 		return err
 	}
-	if !ct.OwnerScoped || (!ct.AuthRead && !ct.AuthCreate) {
-		return ErrCollectionForbidden
-	}
-	if scopedRepo, ok := s.contentItemRepo.(ScopedCollectionItemRepository); ok {
-		return scopedRepo.DeleteOwnedBySiteUser(ctx, ct.Id, itemID, visitor.UserID)
-	}
-	existing, err := s.contentItemRepo.GetByID(ctx, itemID)
-	if err != nil {
+	if err := authorizeCollectionOwnerDelete(ct, visitor); err != nil {
 		return err
 	}
-	if existing == nil || existing.ContentTypeId != ct.Id || existing.SiteUserId == nil || *existing.SiteUserId != visitor.UserID {
-		return repositories.ErrContentItemNotFound
-	}
-	return s.contentItemRepo.Delete(ctx, itemID)
+	return s.contentItemRepo.DeleteOwnedBySiteUser(ctx, ct.Id, itemID, visitor.UserID)
 }
 
 func FlattenContentItem(item *models.ContentItem) map[string]any {

@@ -66,10 +66,13 @@ func isPublicRoute(c fiber.Ctx) bool {
 	if method == fiber.MethodPost && path == "/api/v1/preview/exchange" {
 		return true
 	}
-	if method == fiber.MethodPost && strings.HasPrefix(path, "/api/v1/public/projects/") {
+	if (method == fiber.MethodPost || method == fiber.MethodDelete) && strings.HasPrefix(path, "/api/v1/public/projects/") {
 		rest := strings.TrimPrefix(path, "/api/v1/public/projects/")
 		parts := strings.Split(rest, "/")
-		if len(parts) == 4 && parts[0] != "" && parts[1] == "collections" && parts[2] != "" && parts[3] == "items" {
+		if method == fiber.MethodPost && len(parts) == 4 && parts[0] != "" && parts[1] == "collections" && parts[2] != "" && parts[3] == "items" {
+			return true
+		}
+		if method == fiber.MethodDelete && len(parts) == 5 && parts[0] != "" && parts[1] == "collections" && parts[2] != "" && parts[3] == "items" && parts[4] != "" {
 			return true
 		}
 	}
@@ -98,7 +101,6 @@ func NewAuthenticate(tokenLookup AgentTokenLookup) fiber.Handler {
 			return c.Next()
 		}
 
-		// Guarded test bypass for isolated local test stack only.
 		if isTestBypassAllowed() {
 			if testUserID := strings.TrimSpace(c.Get("X-Test-User-Id")); testUserID != "" {
 				attachIdentity(c, auth.Identity{
@@ -124,7 +126,6 @@ func NewAuthenticate(tokenLookup AgentTokenLookup) fiber.Handler {
 			})
 		}
 
-		// Personal access token authentication (wbk_...) for MCP & CLI delegation.
 		if strings.HasPrefix(sessionToken, agentTokenPrefix) {
 			if tokenLookup == nil || len(sessionToken) <= len(agentTokenPrefix) || len(sessionToken) > maxAgentTokenLen {
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
@@ -172,5 +173,3 @@ func NewAuthenticate(tokenLookup AgentTokenLookup) fiber.Handler {
 		return c.Next()
 	}
 }
-
-// fiber:context-methods migrated
