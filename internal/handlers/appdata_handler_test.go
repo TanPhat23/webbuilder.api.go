@@ -159,4 +159,3 @@ func TestPlanResponseShowsWhatWillHappenButNotTheSQL(t *testing.T) {
 		t.Fatalf("%s", r.body)
 	}
 }
-

@@ -9,9 +9,10 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
-// RegisterAppData mounts the builder routes of the app data layer. svc may be nil, in which case
+// RegisterAppData mounts the routes of the app data layer: builder routes behind project
+// permissions, and visitor routes for published sites. svc may be nil, in which case
 // the routes answer 503, so the editor can tell the feature is off rather than missing.
-func RegisterAppData(privateGroup fiber.Router, repos *repositories.Repositories, svc handlers.AppDataService) {
+func RegisterAppData(publicGroup, privateGroup fiber.Router, repos *repositories.Repositories, svc handlers.AppDataService) {
 	h := handlers.NewAppDataHandler(svc)
 	authorizer := services.NewProjectAuthorizer(repos.ProjectRepository)
 	view := authorizer.RequireProjectPermission("projectid", authz.PermCMSView)
@@ -25,4 +26,13 @@ func RegisterAppData(privateGroup fiber.Router, repos *repositories.Repositories
 	privateGroup.Post(base+"/tables/:table/rows", edit, h.InsertRow)
 	privateGroup.Patch(base+"/tables/:table/rows/:id", edit, h.UpdateRow)
 	privateGroup.Delete(base+"/tables/:table/rows/:id", edit, h.DeleteRow)
+
+	// Visitors: who they are comes from the site's own sign-in, and what they may do from the
+	// table's access rules, enforced by the database.
+	public := handlers.NewAppDataPublicHandler(svc, repos.ProjectRepository)
+	pub := "/public/projects/:projectId/app-data"
+	publicGroup.Post(pub+"/query", public.Query)
+	publicGroup.Post(pub+"/tables/:table/rows", public.InsertRow)
+	publicGroup.Patch(pub+"/tables/:table/rows/:id", public.UpdateRow)
+	publicGroup.Delete(pub+"/tables/:table/rows/:id", public.DeleteRow)
 }

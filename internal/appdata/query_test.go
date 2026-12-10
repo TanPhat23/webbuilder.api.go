@@ -382,3 +382,29 @@ func TestChangingAccessRewritesThePolicies(t *testing.T) {
 		t.Fatalf("access was not tightened: %v", err)
 	}
 }
+
+// expand reads the linked row as the same role, so the linked table's own rules apply: a visitor
+// who may read products must not learn what is in a table they may not read by expanding a link.
+func TestExpandDoesNotRevealRowsOfAClosedTable(t *testing.T) {
+	f := newMigFixture(t)
+	closed := storeSchema()
+	closed.Tables[0].Access = Access{} // categories: nobody but builders
+	f.mustApply(t, closed, 0)
+	sf := storeFixture{migFixture: f, schema: closed}
+
+	cat, err := sf.insert(t, builder, "categories", map[string]any{"title": "Internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.insert(t, builder, "products", map[string]any{"title": "Shoe", "category": cat[0]["id"]}); err != nil {
+		t.Fatal(err)
+	}
+	q := Query{Table: "products", Select: []string{"title", "category"}, Expand: []string{"category"}}
+	if got := sf.read(t, builder, q); got[0]["category"] == nil {
+		t.Fatalf("a builder should see the linked row: %v", got)
+	}
+	got := sf.read(t, visitor, q)
+	if len(got) != 1 || got[0]["category"] != nil {
+		t.Fatalf("a visitor expanded a link into a table they cannot read: %v", got)
+	}
+}

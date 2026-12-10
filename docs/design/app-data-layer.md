@@ -306,8 +306,16 @@ Environment (all optional; without `APP_DATABASE_URL` the routes answer 503):
 | `APP_DATABASE_POOLED_URL` | The low-privilege login through the pooler; used for all app data (pool of 20). Falls back to the owner URL, which is only acceptable in development. |
 | `APP_DATABASE_LOGIN_ROLE` | The login's role name; default `api_login`. |
 
-Visitor-facing routes (a project's own users, authenticated by that project's Supabase configuration) come
-next; they will reuse `Service.Query/Insert/Update/Delete` with a session built from the verified token.
+Visitor routes, for published sites, under `/api/v1/public/projects/:projectId/app-data`: `POST /query` and
+`POST|PATCH|DELETE /tables/:table/rows[/:id]`. The visitor is identified the way the public collections already
+do it: an assertion signed by the sites app (`X-Site-User-Assertion`) or the visitor's own Supabase token
+(`X-Site-Auth-Token`), verified against the project's auth configuration. Their user id and roles become the
+session; `IsBuilder` is never set on this path, and nothing in a request body can change the session.
+Credentials that are present but do not verify get 401 rather than being treated as anonymous, so an expired
+token cannot silently make rows disappear from a page. Each app may have 25 requests in flight at once (429
+with `Retry-After` beyond that), request bodies are capped at 256 KB, and `expand` reads the linked row under
+the same role, so a closed table stays closed. Row-level security is per row, not per column: a value that
+visitors must never see belongs in a table they cannot read.
 
 ### M1 results
 

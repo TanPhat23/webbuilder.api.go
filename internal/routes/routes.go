@@ -72,5 +72,5 @@ func Register(app *fiber.App, repos *repositories.Repositories, storage services
 	if len(appData) > 0 {
 		appDataService = appData[0]
 	}
-	RegisterAppData(privateGroup, repos, appDataService)
+	RegisterAppData(publicGroup, privateGroup, repos, appDataService)
 }
