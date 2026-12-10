@@ -80,7 +80,12 @@ planning. Sharding across clusters is then a mapping change, not a rewrite.
   ```
 
 - Generated SQL still schema-qualifies every identifier, so isolation never depends on `search_path`.
-- Per-role limits: `CONNECTION LIMIT`, a statement timeout, and a result-size cap enforced by the API.
+- Limits per app are enforced **in the API**, not by Postgres: a concurrency cap per app (a semaphore),
+  a result-size cap, and the `SET LOCAL` timeouts above. Postgres `CONNECTION LIMIT` and `ALTER ROLE ... SET`
+  do not help here: the first counts login connections, and the second applies at login, while every request
+  shares the pooled login role and only switches role with `SET LOCAL ROLE`.
+- Each request also sets `SET LOCAL application_name = 'app_<id>'`, so `pg_stat_activity` and slow-query logs
+  show which app a query belongs to.
 
 This is the highest-risk assumption in the design (section 12, M0).
 
