@@ -99,6 +99,9 @@ func isAppDataVisitorRoute(method string, parts []string) bool {
 	switch {
 	case method == fiber.MethodPost && len(parts) == 3:
 		return parts[2] == "query"
+	case method == fiber.MethodPost && len(parts) == 4:
+		return (parts[2] == "actions" && parts[3] == "place-order") ||
+			(parts[2] == "webhooks" && parts[3] == "payos")
 	case method == fiber.MethodPost && len(parts) == 5:
 		return parts[2] == "tables" && parts[3] != "" && parts[4] == "rows"
 	case (method == fiber.MethodPatch || method == fiber.MethodDelete) && len(parts) == 6:

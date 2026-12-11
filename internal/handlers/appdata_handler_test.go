@@ -49,6 +49,22 @@ func (f *fakeAppData) Delete(_ context.Context, _ string, s appdata.Session, tab
 	f.gotSess, f.gotTable, f.gotID = s, table, id
 	return f.err
 }
+func (f *fakeAppData) PlaceOrder(_ context.Context, _ string, s appdata.Session, _ appdata.PlaceOrderInput) (appdata.PlaceOrderResult, error) {
+	f.gotSess = s
+	return appdata.PlaceOrderResult{Order: appdata.Row{"id": "ord-1", "status": "pending", "total": 100000}}, f.err
+}
+func (f *fakeAppData) GetPayOSStatus(context.Context, string) (appdata.PayOSStatus, error) {
+	return appdata.PayOSStatus{Configured: true, ClientIDHint: "...1234"}, f.err
+}
+func (f *fakeAppData) SavePayOSConfig(context.Context, string, appdata.PayOSConfig) (appdata.PayOSStatus, error) {
+	return appdata.PayOSStatus{Configured: true, ClientIDHint: "...1234"}, f.err
+}
+func (f *fakeAppData) DeletePayOSConfig(context.Context, string) error {
+	return f.err
+}
+func (f *fakeAppData) HandlePayOSWebhook(context.Context, string, []byte) (appdata.WebhookResult, error) {
+	return appdata.WebhookResult{OrderID: "ord-1", OrderCode: 12345, Paid: true}, f.err
+}
 
 func appDataApp(userID string, svc AppDataService) *fiber.App {
 	return newKitApp(userID, func(app *fiber.App) {

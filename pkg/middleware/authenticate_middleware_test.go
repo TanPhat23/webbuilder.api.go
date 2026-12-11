@@ -146,6 +146,11 @@ func TestAuthenticateMiddleware_AppDataVisitorRoutesArePublicAndBuilderRoutesAre
 		{fiber.MethodPost, base + "/tables/orders/rows", fiber.StatusOK},
 		{fiber.MethodPatch, base + "/tables/orders/rows/r1", fiber.StatusOK},
 		{fiber.MethodDelete, base + "/tables/orders/rows/r1", fiber.StatusOK},
+		{fiber.MethodPost, base + "/actions/place-order", fiber.StatusOK},
+		{fiber.MethodPost, base + "/webhooks/payos", fiber.StatusOK},
+		{fiber.MethodPost, base + "/actions/unknown", fiber.StatusUnauthorized},
+		{fiber.MethodPost, base + "/webhooks/unknown", fiber.StatusUnauthorized},
+		{fiber.MethodPut, "/api/v1/projects/p1/app-data/integrations/payos", fiber.StatusUnauthorized},
 		// Shapes that are not one of those routes stay closed.
 		{fiber.MethodGet, base + "/query", fiber.StatusOK}, // GET under /public/ was already open
 		{fiber.MethodPut, base + "/query", fiber.StatusUnauthorized},

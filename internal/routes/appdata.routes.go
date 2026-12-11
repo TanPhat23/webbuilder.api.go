@@ -26,6 +26,9 @@ func RegisterAppData(publicGroup, privateGroup fiber.Router, repos *repositories
 	privateGroup.Post(base+"/tables/:table/rows", edit, h.InsertRow)
 	privateGroup.Patch(base+"/tables/:table/rows/:id", edit, h.UpdateRow)
 	privateGroup.Delete(base+"/tables/:table/rows/:id", edit, h.DeleteRow)
+	privateGroup.Get(base+"/integrations/payos", view, h.GetPayOSConfig)
+	privateGroup.Put(base+"/integrations/payos", edit, h.SavePayOSConfig)
+	privateGroup.Delete(base+"/integrations/payos", edit, h.DeletePayOSConfig)
 
 	// Visitors: who they are comes from the site's own sign-in, and what they may do from the
 	// table's access rules, enforced by the database.
@@ -35,4 +38,6 @@ func RegisterAppData(publicGroup, privateGroup fiber.Router, repos *repositories
 	publicGroup.Post(pub+"/tables/:table/rows", public.InsertRow)
 	publicGroup.Patch(pub+"/tables/:table/rows/:id", public.UpdateRow)
 	publicGroup.Delete(pub+"/tables/:table/rows/:id", public.DeleteRow)
+	publicGroup.Post(pub+"/actions/place-order", public.PlaceOrder)
+	publicGroup.Post(pub+"/webhooks/payos", public.PayOSWebhook)
 }

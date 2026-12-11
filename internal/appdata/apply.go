@@ -114,7 +114,32 @@ func (m *Migrator) EnsureMeta(ctx context.Context) error {
 				checksum   text NOT NULL,
 				applied_at timestamptz NOT NULL DEFAULT now(),
 				PRIMARY KEY (project_id, version))`,
+			`CREATE TABLE IF NOT EXISTS ` + metaSchema + `.payment_configs (
+				project_id text NOT NULL,
+				provider   text NOT NULL,
+				sealed     bytea NOT NULL,
+				hint       text NOT NULL DEFAULT '',
+				updated_at timestamptz NOT NULL DEFAULT now(),
+				PRIMARY KEY (project_id, provider))`,
+			`CREATE TABLE IF NOT EXISTS ` + metaSchema + `.order_codes (
+				project_id text NOT NULL,
+				order_code bigint NOT NULL,
+				order_id   text NOT NULL,
+				amount     bigint NOT NULL,
+				provider   text NOT NULL,
+				created_at timestamptz NOT NULL DEFAULT now(),
+				PRIMARY KEY (project_id, order_code))`,
+			`CREATE TABLE IF NOT EXISTS ` + metaSchema + `.payment_events (
+				project_id  text NOT NULL,
+				provider    text NOT NULL,
+				event_key   text NOT NULL,
+				order_id    text NOT NULL,
+				amount      bigint NOT NULL,
+				status      text NOT NULL,
+				received_at timestamptz NOT NULL DEFAULT now(),
+				PRIMARY KEY (project_id, provider, event_key))`,
 			// The pooled API login reads schemas to compile queries. App roles get nothing here.
+			// payment_configs, order_codes and payment_events are admin-only and never granted to api_login.
 			`GRANT USAGE ON SCHEMA ` + metaSchema + ` TO ` + login,
 			`GRANT SELECT ON ` + metaSchema + `.apps TO ` + login,
 		} {

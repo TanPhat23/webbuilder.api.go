@@ -5,6 +5,7 @@ import (
 	"log"
 	"my-go-app/internal/appdata"
 	"my-go-app/internal/database"
+	"my-go-app/internal/figma"
 	"my-go-app/internal/handlers"
 	"my-go-app/internal/realtime"
 	"my-go-app/internal/routes"
@@ -109,6 +110,9 @@ func main() {
 		if err != nil {
 			log.Println("Warning: app database unavailable, app data routes will answer 503:", err)
 		} else {
+			if box, boxErr := figma.NewSecretBoxFromEnv(); boxErr == nil {
+				svc.Sealer = box
+			}
 			appData = append(appData, svc)
 		}
 	}

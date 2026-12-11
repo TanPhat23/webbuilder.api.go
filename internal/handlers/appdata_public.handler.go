@@ -121,3 +121,42 @@ func (h *AppDataPublicHandler) DeleteRow(c fiber.Ctx) error {
 	}
 	return utils.SendNoContent(c)
 }
+
+func (h *AppDataPublicHandler) PlaceOrder(c fiber.Ctx) error {
+	sess, projectID, release, done, err := h.begin(c)
+	if done {
+		return err
+	}
+	defer release()
+	var input appdata.PlaceOrderInput
+	if err := c.Bind().Body(&input); err != nil {
+		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid request body"})
+	}
+	res, err := h.svc.PlaceOrder(c.RequestCtx(), projectID, sess, input)
+	if err != nil {
+		return appDataError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusCreated, res)
+}
+
+func (h *AppDataPublicHandler) PayOSWebhook(c fiber.Ctx) error {
+	if h.svc == nil {
+		return utils.SendJSON(c, fiber.StatusServiceUnavailable, fiber.Map{"error": "App data is not enabled on this server"})
+	}
+	projectID := c.Params("projectId")
+	if len(c.Body()) > maxVisitorRequestBytes {
+		return utils.SendJSON(c, fiber.StatusRequestEntityTooLarge, fiber.Map{"error": "Request is too large"})
+	}
+	release, ok := h.limiter.Acquire(projectID)
+	if !ok {
+		c.Set("Retry-After", "1")
+		return utils.SendJSON(c, fiber.StatusTooManyRequests, fiber.Map{"error": "This site is busy, please try again in a moment"})
+	}
+	defer release()
+
+	res, err := h.svc.HandlePayOSWebhook(c.RequestCtx(), projectID, c.Body())
+	if err != nil {
+		return appDataError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, res)
+}

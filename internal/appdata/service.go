@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -12,12 +13,21 @@ import (
 	"gorm.io/gorm/schema"
 )
 
+// Sealer encrypts and decrypts per-project integration secrets (e.g. figma.SecretBox).
+type Sealer interface {
+	Seal(plain, associated []byte) ([]byte, error)
+	Open(sealed, associated []byte) ([]byte, error)
+}
+
 // Service is what the HTTP layer uses. Schema changes go through the admin connection, which owns
 // the app database. Reads and writes of app data go through the pooled login, one app role per
 // request (see WithApp).
 type Service struct {
-	Migrator *Migrator
-	Pooled   *gorm.DB
+	Migrator     *Migrator
+	Pooled       *gorm.DB
+	Sealer       Sealer
+	HTTPClient   *http.Client
+	PayOSBaseURL string // optional override for tests; defaults to PayOSDefaultBaseURL
 }
 
 // ServiceConfig says where the app database lives. Pooled may be empty to reuse Admin, which is only
