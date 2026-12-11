@@ -2,12 +2,13 @@ package main
 
 import (
 	"log"
-	"my-go-app/internal/database"
-	"my-go-app/internal/grpcserver"
-	"my-go-app/internal/services"
-	"my-go-app/proto"
 	"net"
 	"os"
+
+	"my-go-app/internal/database"
+	"my-go-app/internal/grpcserver"
+	"my-go-app/internal/modules/editor"
+	"my-go-app/proto"
 
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/joho/godotenv"
@@ -25,7 +26,7 @@ func main() {
 		log.Fatal("Invalid gRPC configuration:", err)
 	}
 
-	//Set Clerk API key from environment variable
+	// Set Clerk API key from environment variable
 	clerk.SetKey(os.Getenv("CLERK_SECRET_KEY"))
 
 	// Initialize database connection
@@ -34,9 +35,8 @@ func main() {
 		log.Fatal("Failed to initialize database connection pool:", err)
 	}
 
-	repos := database.NewRepositories(db)
-
-	elementService := services.NewElementService(repos.SnapshotRepository, repos.ElementRepository, repos.EventWorkflowRepository, repos.ElementEventWorkflowRepository)
+	editorMod := editor.New(editor.Deps{DB: db})
+	elementService := editorMod.GRPCElementService()
 
 	s, err := grpcserver.NewServer(grpcCfg)
 	if err != nil {

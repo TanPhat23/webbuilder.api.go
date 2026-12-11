@@ -13,24 +13,25 @@ import (
 	"my-go-app/internal/auth"
 	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
-	"my-go-app/internal/repositories"
-	"my-go-app/internal/routes"
-	"my-go-app/internal/services"
+	"my-go-app/internal/modules/cms"
+	"my-go-app/internal/modules/editor"
+	"my-go-app/internal/modules/projects"
+	"my-go-app/internal/platform/httpx"
 	"my-go-app/pkg/configs"
 )
 
 type rbacProjectRepo struct {
-	repositories.ProjectRepositoryInterface
+	projects.ProjectRepository
 	roles map[string]models.CollaboratorRole
 }
 
 func (r *rbacProjectRepo) GetAccess(_ context.Context, projectID, userID string) (*models.ProjectAccess, error) {
 	if projectID != "p1" {
-		return nil, repositories.ErrProjectNotFound
+		return nil, projects.ErrProjectNotFound
 	}
 	role, ok := r.roles[userID]
 	if !ok {
-		return nil, repositories.ErrProjectNotFound
+		return nil, projects.ErrProjectNotFound
 	}
 	return &models.ProjectAccess{
 		ProjectId:      projectID,
@@ -52,7 +53,7 @@ func (r *rbacProjectRepo) GetWithAccess(_ context.Context, projectID, userID str
 			return &models.Project{ID: projectID, OwnerId: "owner-1", Name: "Site"}, nil
 		}
 	}
-	return nil, repositories.ErrProjectNotFound
+	return nil, projects.ErrProjectNotFound
 }
 
 func (r *rbacProjectRepo) ListPages(_ context.Context, projectID, _ string) ([]models.Page, error) {
@@ -60,7 +61,7 @@ func (r *rbacProjectRepo) ListPages(_ context.Context, projectID, _ string) ([]m
 }
 
 type rbacPageRepo struct {
-	repositories.PageRepositoryInterface
+	editor.PageRepository
 }
 
 func (r *rbacPageRepo) Create(context.Context, *models.Page) error { return nil }
@@ -69,7 +70,7 @@ func (r *rbacPageRepo) ListByProject(context.Context, string) ([]models.Page, er
 }
 
 type rbacCollabRepo struct {
-	repositories.CollaboratorRepositoryInterface
+	projects.CollaboratorRepository
 }
 
 func (r *rbacCollabRepo) ListByProject(context.Context, string) ([]models.Collaborator, error) {
@@ -77,7 +78,7 @@ func (r *rbacCollabRepo) ListByProject(context.Context, string) ([]models.Collab
 }
 
 type rbacContentTypeRepo struct {
-	repositories.ContentTypeRepositoryInterface
+	cms.ContentTypeRepository
 }
 
 func (r *rbacContentTypeRepo) Create(_ context.Context, ct *models.ContentType) (*models.ContentType, error) {
@@ -89,7 +90,7 @@ func (r *rbacContentTypeRepo) ListByProject(context.Context, string) ([]models.C
 }
 
 type rbacSnapshotRepo struct {
-	repositories.SnapshotRepositoryInterface
+	editor.SnapshotRepository
 }
 
 func (r *rbacSnapshotRepo) ListByProject(context.Context, string) ([]models.Snapshot, error) {
@@ -107,17 +108,12 @@ func buildRBACTestApp() *fiber.App {
 		"viewer-1": models.RoleViewer,
 	}
 
-	repos := &repositories.Repositories{
-		ProjectRepository:      &rbacProjectRepo{roles: roles},
-		PageRepository:         &rbacPageRepo{},
-		CollaboratorRepository: &rbacCollabRepo{},
-		ContentTypeRepository:  &rbacContentTypeRepo{},
-		SnapshotRepository:     &rbacSnapshotRepo{},
-	}
+	projRepo := &rbacProjectRepo{roles: roles}
+	authorizer := projects.NewAuthorizer(projRepo)
 
 	app := fiber.New(configs.Fiber())
-	publicGroup := app.Group("/api/v1")
-	protectedGroup := app.Group("/api/v1", func(c fiber.Ctx) error {
+	api := app.Group("/api/v1")
+	authMW := func(c fiber.Ctx) error {
 		uid := c.Get("X-Test-User")
 		if uid != "" {
 			identity := auth.Identity{UserID: uid}
@@ -125,14 +121,24 @@ func buildRBACTestApp() *fiber.App {
 			c.SetContext(authz.WithRequestCache(auth.WithIdentity(c.RequestCtx(), identity)))
 		}
 		return c.Next()
-	})
+	}
+	router := httpx.NewRouter(api, authMW, authorizer)
 
-	routes.RegisterProjects(publicGroup, protectedGroup, repos)
-	routes.RegisterPages(publicGroup, protectedGroup, repos, nil)
-	routes.RegisterCollaborators(protectedGroup, repos)
-	routes.RegisterContent(publicGroup, protectedGroup, repos)
-	routes.RegisterSnapshots(protectedGroup, repos)
-	routes.RegisterInvitations(protectedGroup, &services.InvitationService{})
+	projects.NewProjectHandler(projects.NewProjectService(projRepo)).RegisterRoutes(router)
+	projects.NewCollaboratorHandler(projects.NewCollaboratorService(&rbacCollabRepo{}, projRepo)).RegisterRoutes(router)
+	projects.NewInvitationHandler(nil).RegisterRoutes(router)
+
+	editor.New(editor.Deps{
+		Projects:     projRepo,
+		Authorizer:   authorizer,
+		PageRepo:     &rbacPageRepo{},
+		SnapshotRepo: &rbacSnapshotRepo{},
+	}).RegisterRoutes(router)
+
+	cms.New(cms.Deps{
+		Projects:     projRepo,
+		ContentTypes: &rbacContentTypeRepo{},
+	}).RegisterRoutes(router)
 
 	return app
 }
@@ -199,9 +205,9 @@ func TestRBACRouteMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
-			raw, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != tc.want {
-				t.Fatalf("%s %s (user=%s): status = %d, want %d (body=%s)", tc.method, tc.path, tc.user, resp.StatusCode, tc.want, string(raw))
+				b, _ := io.ReadAll(resp.Body)
+				t.Fatalf("%s: status = %d, want %d (body: %s)", tc.name, resp.StatusCode, tc.want, string(b))
 			}
 		})
 	}

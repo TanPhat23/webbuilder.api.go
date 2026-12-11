@@ -62,7 +62,7 @@ test: ## Run tests
 .PHONY: test-cover
 test-cover: ## Run tests with coverage
 	@echo "Running tests with coverage..."
-	go test -v -coverprofile=coverage.out -coverpkg=./internal/services/... ./test/services/...
+	go test -v -coverprofile=coverage.out -coverpkg=./internal/modules/... ./test/services/...
 	go tool cover -html=coverage.out -o coverage.html
 
 # Code Quality

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"my-go-app/internal/models"
-	"my-go-app/internal/services"
+	"my-go-app/internal/modules/editor"
 	mockrepo "my-go-app/test/mockrepo"
 )
 
@@ -27,8 +27,8 @@ func assertPageServiceNoErr(t *testing.T, err error) {
 	}
 }
 
-func newTestPageService(pageRepo *mockrepo.MockPageRepo, projectRepo *mockrepo.MockProjectRepo) *services.PageService {
-	return services.NewPageService(pageRepo, projectRepo)
+func newTestPageService(pageRepo *mockrepo.MockPageRepo, projectRepo *mockrepo.MockProjectRepo) editor.PageService {
+	return editor.NewPageService(pageRepo, projectRepo)
 }
 
 func TestGetPagesByProjectIDValidAndMissing(t *testing.T) {
@@ -97,7 +97,7 @@ func TestGetPageByID(t *testing.T) {
 	}
 }
 
-func newCreatePageTestService() (services.PageServiceInterface, *mockrepo.MockProjectRepo) {
+func newCreatePageTestService() (editor.PageService, *mockrepo.MockProjectRepo) {
 	pageRepo := mockrepo.NewMockPageRepo().SetCreate(func(ctx context.Context, page *models.Page) error {
 		if page.Id == "new-page" && page.ProjectId == "valid-project-id" {
 			return nil
@@ -246,7 +246,10 @@ func TestDeletePageByProjectIDWithoutVerification(t *testing.T) {
 		}
 		return errors.New("failed to delete page")
 	})
-	service := newTestPageService(pageRepo, mockrepo.NewMockProjectRepo())
+	type projectDeleter interface {
+		DeleteInProject(ctx context.Context, pageID, projectID string) error
+	}
+	service := newTestPageService(pageRepo, mockrepo.NewMockProjectRepo()).(projectDeleter)
 
 	assertPageServiceNoErr(t, service.DeleteInProject(context.Background(), "page1", "proj1"))
 	assertPageServiceErr(t, service.DeleteInProject(context.Background(), "", "proj1"), "pageId is required")

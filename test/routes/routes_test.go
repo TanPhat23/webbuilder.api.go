@@ -4,8 +4,7 @@ import (
 	"regexp"
 	"testing"
 
-	"my-go-app/internal/repositories"
-	"my-go-app/internal/routes"
+	"my-go-app/internal/app"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -14,11 +13,13 @@ var paramRe = regexp.MustCompile(`:[A-Za-z]+`)
 
 func registered(t *testing.T) map[string][]string {
 	t.Helper()
-	app := fiber.New()
-	routes.Register(app, &repositories.Repositories{}, nil, nil, nil)
+	fiberApp := fiber.New()
+	composed := app.New(app.Deps{})
+	defer composed.Close()
+	composed.RegisterRoutes(fiberApp)
 
 	got := map[string][]string{}
-	for _, r := range app.GetRoutes(true) {
+	for _, r := range fiberApp.GetRoutes(true) {
 		key := r.Method + " " + paramRe.ReplaceAllString(r.Path, ":p")
 		got[key] = append(got[key], r.Path)
 	}

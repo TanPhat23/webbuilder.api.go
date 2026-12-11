@@ -7,8 +7,8 @@ import (
 
 	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
-	"my-go-app/internal/repositories"
-	"my-go-app/internal/services"
+	"my-go-app/internal/modules/editor"
+	"my-go-app/internal/modules/projects"
 	mockrepo "my-go-app/test/mockrepo"
 )
 
@@ -38,7 +38,7 @@ func TestCreatePageAsUser(t *testing.T) {
 		{"owner may create", models.RoleOwner, nil, nil},
 		{"editor may create", models.RoleEditor, nil, nil},
 		{"viewer is refused", models.RoleViewer, nil, authz.ErrForbidden},
-		{"no access is refused", "", repositories.ErrProjectNotFound, authz.ErrForbidden},
+		{"no access is refused", "", projects.ErrProjectNotFound, authz.ErrForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			created := false
@@ -46,7 +46,7 @@ func TestCreatePageAsUser(t *testing.T) {
 				created = true
 				return nil
 			})
-			svc := services.NewPageService(pageRepo, projectRepo(tc.role, tc.repoErr))
+			svc := editor.NewPageService(pageRepo, projectRepo(tc.role, tc.repoErr))
 
 			_, err := svc.CreateForUser(context.Background(), newPage(), "u1")
 			if !errors.Is(err, tc.wantErr) {
@@ -67,7 +67,7 @@ func TestCreateProjectWithPage(t *testing.T) {
 			gotProject, gotPage = p, pg
 			return nil
 		})
-	svc := services.NewProjectService(projectRepo, nil, nil)
+	svc := projects.NewProjectService(projectRepo)
 
 	project, err := svc.CreateWithPage(context.Background(), &models.Project{Name: "Site", OwnerId: "u1"})
 	if err != nil {

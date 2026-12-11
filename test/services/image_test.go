@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"my-go-app/internal/models"
-	"my-go-app/internal/services"
+	"my-go-app/internal/modules/media"
 	test "my-go-app/test/mockrepo"
 )
 
@@ -17,7 +17,7 @@ func TestCreateImage_Success(t *testing.T) {
 		return &image, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	image := models.Image{
 		ImageLink: "https://example.com/image.jpg",
@@ -44,7 +44,7 @@ func TestCreateImage_Success(t *testing.T) {
 
 func TestCreateImage_MissingUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	image := models.Image{
 		ImageLink: "https://example.com/image.jpg",
@@ -64,7 +64,7 @@ func TestCreateImage_MissingUserID(t *testing.T) {
 
 func TestCreateImage_MissingImageLink(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	image := models.Image{
 		UserId: "user123",
@@ -89,7 +89,7 @@ func TestCreateImage_WithCustomID(t *testing.T) {
 		return &image, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	image := models.Image{
 		ImageId:   customID,
@@ -112,7 +112,7 @@ func TestCreateImage_SetsTimestamps(t *testing.T) {
 		return &image, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	beforeTime := time.Now()
 	image := models.Image{
@@ -159,7 +159,7 @@ func TestGetImagesByUserID_Success(t *testing.T) {
 		return images, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListByUser(context.Background(), "user123")
 	if err != nil {
@@ -172,7 +172,7 @@ func TestGetImagesByUserID_Success(t *testing.T) {
 
 func TestGetImagesByUserID_EmptyUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListByUser(context.Background(), "")
 	if err == nil {
@@ -192,7 +192,7 @@ func TestGetImagesByUserID_RepositoryError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListByUser(context.Background(), "user123")
 	if err == nil {
@@ -218,7 +218,7 @@ func TestGetImageByID_Success(t *testing.T) {
 		return image, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.GetByID(context.Background(), "img123", "user123")
 	if err != nil {
@@ -234,7 +234,7 @@ func TestGetImageByID_Success(t *testing.T) {
 
 func TestGetImageByID_EmptyImageID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.GetByID(context.Background(), "", "user123")
 	if err == nil {
@@ -250,7 +250,7 @@ func TestGetImageByID_EmptyImageID(t *testing.T) {
 
 func TestGetImageByID_EmptyUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.GetByID(context.Background(), "img123", "")
 	if err == nil {
@@ -270,7 +270,7 @@ func TestGetImageByID_RepositoryError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.GetByID(context.Background(), "img123", "user123")
 	if err == nil {
@@ -287,7 +287,7 @@ func TestDeleteImage_Success(t *testing.T) {
 		return nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.Delete(context.Background(), "img123", "user123")
 	if err != nil {
@@ -297,7 +297,7 @@ func TestDeleteImage_Success(t *testing.T) {
 
 func TestDeleteImage_EmptyImageID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.Delete(context.Background(), "", "user123")
 	if err == nil {
@@ -310,7 +310,7 @@ func TestDeleteImage_EmptyImageID(t *testing.T) {
 
 func TestDeleteImage_EmptyUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.Delete(context.Background(), "img123", "")
 	if err == nil {
@@ -327,7 +327,7 @@ func TestDeleteImage_RepositoryError(t *testing.T) {
 		return errors.New("database error")
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.Delete(context.Background(), "img123", "user123")
 	if err == nil {
@@ -341,7 +341,7 @@ func TestSoftDeleteImage_Success(t *testing.T) {
 		return nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.SoftDelete(context.Background(), "img123", "user123")
 	if err != nil {
@@ -351,7 +351,7 @@ func TestSoftDeleteImage_Success(t *testing.T) {
 
 func TestSoftDeleteImage_EmptyImageID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.SoftDelete(context.Background(), "", "user123")
 	if err == nil {
@@ -364,7 +364,7 @@ func TestSoftDeleteImage_EmptyImageID(t *testing.T) {
 
 func TestSoftDeleteImage_EmptyUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.SoftDelete(context.Background(), "img123", "")
 	if err == nil {
@@ -381,7 +381,7 @@ func TestSoftDeleteImage_RepositoryError(t *testing.T) {
 		return errors.New("database error")
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	err := service.SoftDelete(context.Background(), "img123", "user123")
 	if err == nil {
@@ -408,7 +408,7 @@ func TestGetAllImages_Success(t *testing.T) {
 		return images, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListAll(context.Background(), 10, 0)
 	if err != nil {
@@ -425,7 +425,7 @@ func TestGetAllImages_WithZeroLimit(t *testing.T) {
 		return []models.Image{}, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListAll(context.Background(), 0, 0)
 	if err != nil {
@@ -438,7 +438,7 @@ func TestGetAllImages_WithZeroLimit(t *testing.T) {
 
 func TestGetAllImages_NegativeLimit(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListAll(context.Background(), -1, 0)
 	if err == nil {
@@ -454,7 +454,7 @@ func TestGetAllImages_NegativeLimit(t *testing.T) {
 
 func TestGetAllImages_NegativeOffset(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListAll(context.Background(), 10, -1)
 	if err == nil {
@@ -474,7 +474,7 @@ func TestGetAllImages_RepositoryError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListAll(context.Background(), 10, 0)
 	if err == nil {
@@ -494,7 +494,7 @@ func TestGetAllImages_WithPagination(t *testing.T) {
 		return []models.Image{}, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	_, err := service.ListAll(context.Background(), 50, 100)
 	if err != nil {
@@ -510,7 +510,7 @@ func TestGetAllImages_WithPagination(t *testing.T) {
 
 func TestCreateUploadedImage_MissingUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	mockFile := test.NewMockFile([]byte("test data"))
 
@@ -528,7 +528,7 @@ func TestCreateUploadedImage_MissingUserID(t *testing.T) {
 
 func TestCreateUploadedImage_NilFile(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.Upload(context.Background(), "user123", nil, nil)
 	if err == nil {
@@ -544,7 +544,7 @@ func TestCreateUploadedImage_NilFile(t *testing.T) {
 
 func TestCreateBase64UploadedImage_MissingUserID(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.UploadBase64(context.Background(), "", "data:image/jpeg;base64,test", nil)
 	if err == nil {
@@ -560,7 +560,7 @@ func TestCreateBase64UploadedImage_MissingUserID(t *testing.T) {
 
 func TestCreateBase64UploadedImage_MissingImageData(t *testing.T) {
 	mock := test.NewMockImageRepo()
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.UploadBase64(context.Background(), "user123", "", nil)
 	if err == nil {
@@ -580,7 +580,7 @@ func TestCreateImage_RepositoryError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	image := models.Image{
 		ImageLink: "https://example.com/image.jpg",
@@ -602,7 +602,7 @@ func TestGetImagesByUserID_EmptyResult(t *testing.T) {
 		return []models.Image{}, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListByUser(context.Background(), "user123")
 	if err != nil {
@@ -619,7 +619,7 @@ func TestGetAllImages_EmptyResult(t *testing.T) {
 		return []models.Image{}, nil
 	})
 
-	service := services.NewImageService(mock, nil)
+	service := media.NewService(mock, nil)
 
 	result, err := service.ListAll(context.Background(), 10, 0)
 	if err != nil {
