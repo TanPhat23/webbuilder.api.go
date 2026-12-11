@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"my-go-app/internal/models"
-	"my-go-app/internal/services"
+	projectsmod "my-go-app/internal/modules/projects"
 	test "my-go-app/test/mockrepo"
 )
 
@@ -17,10 +17,8 @@ func TestGetPublicProjectByID_Success(t *testing.T) {
 	projectRepo.SetGetPublicByID(func(ctx context.Context, id string) (*models.Project, error) {
 		return project, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetPublicByID(context.Background(), "proj123")
 	if err != nil {
@@ -33,10 +31,8 @@ func TestGetPublicProjectByID_Success(t *testing.T) {
 
 func TestGetPublicProjectByID_EmptyID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetPublicByID(context.Background(), "")
 	if err == nil {
@@ -55,10 +51,8 @@ func TestGetPublicProjectByID_RepositoryError(t *testing.T) {
 	projectRepo.SetGetPublicByID(func(ctx context.Context, id string) (*models.Project, error) {
 		return nil, errors.New("database error")
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetPublicByID(context.Background(), "proj123")
 	if err == nil {
@@ -75,10 +69,8 @@ func TestGetProjectByID_Success(t *testing.T) {
 	projectRepo.SetGetByID(func(ctx context.Context, projID, userID string) (*models.Project, error) {
 		return project, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetByID(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -91,10 +83,8 @@ func TestGetProjectByID_Success(t *testing.T) {
 
 func TestGetProjectByID_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetByID(context.Background(), "", "user123")
 	if err == nil {
@@ -110,10 +100,8 @@ func TestGetProjectByID_EmptyProjectID(t *testing.T) {
 
 func TestGetProjectByID_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetByID(context.Background(), "proj123", "")
 	if err == nil {
@@ -132,10 +120,8 @@ func TestGetProjectByID_NotFound(t *testing.T) {
 	projectRepo.SetGetByID(func(ctx context.Context, projID, userID string) (*models.Project, error) {
 		return nil, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetByID(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -154,10 +140,8 @@ func TestGetProjectByID_RepositoryError(t *testing.T) {
 	projectRepo.SetGetByID(func(ctx context.Context, projID, userID string) (*models.Project, error) {
 		return nil, errors.New("database error")
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetByID(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -174,10 +158,8 @@ func TestGetProjectWithAccess_Success(t *testing.T) {
 	projectRepo.SetGetWithAccess(func(ctx context.Context, projID, userID string) (*models.Project, error) {
 		return project, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithAccess(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -193,10 +175,8 @@ func TestGetProjectWithAccess_RepositoryError(t *testing.T) {
 	projectRepo.SetGetWithAccess(func(ctx context.Context, projID, userID string) (*models.Project, error) {
 		return nil, errors.New("database error")
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithAccess(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -209,10 +189,8 @@ func TestGetProjectWithAccess_RepositoryError(t *testing.T) {
 
 func TestGetProjectWithAccess_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithAccess(context.Background(), "", "user123")
 	if err == nil {
@@ -225,10 +203,8 @@ func TestGetProjectWithAccess_EmptyProjectID(t *testing.T) {
 
 func TestGetProjectWithAccess_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithAccess(context.Background(), "proj123", "")
 	if err == nil {
@@ -244,10 +220,8 @@ func TestGetProjectWithAccess_NotFound(t *testing.T) {
 	projectRepo.SetGetWithAccess(func(ctx context.Context, projID, userID string) (*models.Project, error) {
 		return nil, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithAccess(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -267,10 +241,8 @@ func TestGetProjectsByUserID_Success(t *testing.T) {
 	projectRepo.SetListByUser(func(ctx context.Context, userID string) ([]models.Project, error) {
 		return projects, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListByUser(context.Background(), "user123")
 	if err != nil {
@@ -283,10 +255,8 @@ func TestGetProjectsByUserID_Success(t *testing.T) {
 
 func TestGetProjectsByUserID_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListByUser(context.Background(), "")
 	if err == nil {
@@ -302,10 +272,8 @@ func TestGetProjectsByUserID_EmptyResult(t *testing.T) {
 	projectRepo.SetListByUser(func(ctx context.Context, userID string) ([]models.Project, error) {
 		return []models.Project{}, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListByUser(context.Background(), "user123")
 	if err != nil {
@@ -324,10 +292,8 @@ func TestGetCollaboratorProjects_Success(t *testing.T) {
 	projectRepo.SetListByCollaborator(func(ctx context.Context, userID string) ([]models.Project, error) {
 		return projects, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListByCollaborator(context.Background(), "user123")
 	if err != nil {
@@ -340,10 +306,8 @@ func TestGetCollaboratorProjects_Success(t *testing.T) {
 
 func TestGetCollaboratorProjects_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListByCollaborator(context.Background(), "")
 	if err == nil {
@@ -367,10 +331,8 @@ func TestGetProjectPages_Success(t *testing.T) {
 	projectRepo.SetListPages(func(ctx context.Context, projID, userID string) ([]models.Page, error) {
 		return pages, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListPages(context.Background(), "proj123", "")
 	if err != nil {
@@ -386,10 +348,8 @@ func TestGetProjectPages_RepositoryErrorOnVerify(t *testing.T) {
 	projectRepo.SetGetPublicByID(func(ctx context.Context, id string) (*models.Project, error) {
 		return nil, errors.New("database error")
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListPages(context.Background(), "proj123", "")
 	if err == nil {
@@ -409,10 +369,8 @@ func TestGetProjectPages_RepositoryErrorOnPagesFetch(t *testing.T) {
 	projectRepo.SetListPages(func(ctx context.Context, projID, userID string) ([]models.Page, error) {
 		return nil, errors.New("database error")
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListPages(context.Background(), "proj123", "")
 	if err == nil {
@@ -425,10 +383,8 @@ func TestGetProjectPages_RepositoryErrorOnPagesFetch(t *testing.T) {
 
 func TestGetProjectPages_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListPages(context.Background(), "", "")
 	if err == nil {
@@ -444,10 +400,8 @@ func TestGetProjectPages_ProjectNotFound(t *testing.T) {
 	projectRepo.SetGetPublicByID(func(ctx context.Context, id string) (*models.Project, error) {
 		return nil, nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.ListPages(context.Background(), "proj123", "")
 	if err == nil {
@@ -463,10 +417,8 @@ func TestCreateProject_Success(t *testing.T) {
 	projectRepo.SetCreate(func(ctx context.Context, proj *models.Project) error {
 		return nil
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	project := &models.Project{
 		Name:    "New Project",
@@ -484,10 +436,8 @@ func TestCreateProject_Success(t *testing.T) {
 
 func TestCreateProject_NilProject(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.Create(context.Background(), nil)
 	if err == nil {
@@ -503,10 +453,8 @@ func TestCreateProject_NilProject(t *testing.T) {
 
 func TestCreateProject_MissingName(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	project := &models.Project{
 		OwnerId: "user123",
@@ -526,10 +474,8 @@ func TestCreateProject_MissingName(t *testing.T) {
 
 func TestCreateProject_MissingOwnerId(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	project := &models.Project{
 		Name: "New Project",
@@ -552,10 +498,8 @@ func TestCreateProject_RepositoryError(t *testing.T) {
 	projectRepo.SetCreate(func(ctx context.Context, proj *models.Project) error {
 		return errors.New("database error")
 	})
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	project := &models.Project{
 		Name:    "New Project",
@@ -602,10 +546,8 @@ func TestUpdateProject_Success(t *testing.T) {
 		}, nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	updatedProject := &models.Project{
 		Name: "Updated Project",
@@ -638,10 +580,8 @@ func TestUpdateProject_RepositoryError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.Update(context.Background(), "proj123", "user123", &models.Project{Name: "Updated"})
 	if err == nil {
@@ -695,10 +635,8 @@ func TestUpdateProject_UsesExistingFieldsWhenInputEmptyOrNil(t *testing.T) {
 		return existingProject, nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	_, err := service.Update(context.Background(), "proj123", "user123", &models.Project{})
 	if err != nil {
@@ -712,10 +650,8 @@ func TestUpdateProject_VerificationError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.Update(context.Background(), "proj123", "user123", &models.Project{Name: "Updated"})
 	if err == nil {
@@ -728,10 +664,8 @@ func TestUpdateProject_VerificationError(t *testing.T) {
 
 func TestUpdateProject_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.Update(context.Background(), "", "user123", &models.Project{Name: "Updated"})
 	if err == nil {
@@ -744,10 +678,8 @@ func TestUpdateProject_EmptyProjectID(t *testing.T) {
 
 func TestUpdateProject_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.Update(context.Background(), "proj123", "", &models.Project{Name: "Updated"})
 	if err == nil {
@@ -760,10 +692,8 @@ func TestUpdateProject_EmptyUserID(t *testing.T) {
 
 func TestUpdateProject_NilProject(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.Update(context.Background(), "proj123", "user123", nil)
 	if err == nil {
@@ -784,10 +714,8 @@ func TestDeleteProject_Success(t *testing.T) {
 		return nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.Delete(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -805,10 +733,8 @@ func TestDeleteProject_RepositoryError(t *testing.T) {
 		return errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.Delete(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -818,10 +744,8 @@ func TestDeleteProject_RepositoryError(t *testing.T) {
 
 func TestDeleteProject_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.Delete(context.Background(), "", "user123")
 	if err == nil {
@@ -831,10 +755,8 @@ func TestDeleteProject_EmptyProjectID(t *testing.T) {
 
 func TestDeleteProject_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.Delete(context.Background(), "proj123", "")
 	if err == nil {
@@ -852,10 +774,8 @@ func TestHardDeleteProject_Success(t *testing.T) {
 		return nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.HardDelete(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -873,10 +793,8 @@ func TestHardDeleteProject_RepositoryError(t *testing.T) {
 		return errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.HardDelete(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -894,10 +812,8 @@ func TestRestoreProject_Success(t *testing.T) {
 		return nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.Restore(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -915,10 +831,8 @@ func TestRestoreProject_RepositoryError(t *testing.T) {
 		return errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	err := service.Restore(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -932,10 +846,8 @@ func TestExistsForUser_True(t *testing.T) {
 		return true, nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	exists, err := service.ExistsForUser(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -952,10 +864,8 @@ func TestExistsForUser_RepositoryError(t *testing.T) {
 		return false, errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	exists, err := service.ExistsForUser(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -972,10 +882,8 @@ func TestExistsForUser_False(t *testing.T) {
 		return false, nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	exists, err := service.ExistsForUser(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -988,10 +896,8 @@ func TestExistsForUser_False(t *testing.T) {
 
 func TestExistsForUser_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	exists, err := service.ExistsForUser(context.Background(), "", "user123")
 	if err == nil {
@@ -1004,10 +910,8 @@ func TestExistsForUser_EmptyProjectID(t *testing.T) {
 
 func TestExistsForUser_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	exists, err := service.ExistsForUser(context.Background(), "proj123", "")
 	if err == nil {
@@ -1025,10 +929,8 @@ func TestGetProjectWithLock_Success(t *testing.T) {
 		return project, nil
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithLock(context.Background(), "proj123", "user123")
 	if err != nil {
@@ -1045,10 +947,8 @@ func TestGetProjectWithLock_RepositoryError(t *testing.T) {
 		return nil, errors.New("database error")
 	})
 
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithLock(context.Background(), "proj123", "user123")
 	if err == nil {
@@ -1061,10 +961,8 @@ func TestGetProjectWithLock_RepositoryError(t *testing.T) {
 
 func TestGetProjectWithLock_EmptyProjectID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithLock(context.Background(), "", "user123")
 	if err == nil {
@@ -1077,10 +975,8 @@ func TestGetProjectWithLock_EmptyProjectID(t *testing.T) {
 
 func TestGetProjectWithLock_EmptyUserID(t *testing.T) {
 	projectRepo := test.NewMockProjectRepo()
-	collaboratorRepo := test.NewMockCollaboratorRepo()
-	userRepo := test.NewMockUserRepo()
 
-	service := services.NewProjectService(projectRepo, collaboratorRepo, userRepo)
+	service := projectsmod.NewProjectService(projectRepo)
 
 	result, err := service.GetWithLock(context.Background(), "proj123", "")
 	if err == nil {

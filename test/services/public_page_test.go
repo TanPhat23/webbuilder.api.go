@@ -7,16 +7,14 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
-	"my-go-app/internal/handlers"
 	"my-go-app/internal/models"
-	"my-go-app/internal/repositories"
-	"my-go-app/internal/services"
+	"my-go-app/internal/modules/editor"
 	mockrepo "my-go-app/test/mockrepo"
 )
 
 // The public page endpoint serves a page only when it belongs to the project in
 // the URL and that project is published, like /projects/public and /pages/public.
-func publicPageFixture() (*services.PageService, *[]string) {
+func publicPageFixture() (editor.PageService, *[]string) {
 	var pageQueries []string
 	pageRepo := mockrepo.NewMockPageRepo().SetGetByID(func(_ context.Context, pageID, projectID string) (*models.Page, error) {
 		pageQueries = append(pageQueries, pageID+"@"+projectID)
@@ -26,7 +24,7 @@ func publicPageFixture() (*services.PageService, *[]string) {
 		}
 		page, ok := pages[pageID]
 		if !ok || (projectID != "" && page.ProjectId != projectID) {
-			return nil, repositories.ErrPageNotFound
+			return nil, editor.ErrPageNotFound
 		}
 		return &page, nil
 	})
@@ -34,9 +32,9 @@ func publicPageFixture() (*services.PageService, *[]string) {
 		if id == "published" {
 			return &models.Project{ID: id}, nil
 		}
-		return nil, repositories.ErrProjectNotFound
+		return nil, editor.ErrProjectNotFound
 	})
-	return services.NewPageService(pageRepo, projectRepo), &pageQueries
+	return editor.NewPageService(pageRepo, projectRepo), &pageQueries
 }
 
 func TestGetPublicPageByIDRequiresPublishedOwningProject(t *testing.T) {
@@ -58,7 +56,7 @@ func TestGetPublicPageByIDRequiresPublishedOwningProject(t *testing.T) {
 		}
 	}
 	// A repository that finds no published project and no error still means not found.
-	nilProject := services.NewPageService(mockrepo.NewMockPageRepo(), mockrepo.NewMockProjectRepo())
+	nilProject := editor.NewPageService(mockrepo.NewMockPageRepo(), mockrepo.NewMockProjectRepo())
 	if _, err := nilProject.GetPublicByID(ctx, "published", "pub-page"); err == nil {
 		t.Fatal("missing project treated as published")
 	}
@@ -67,7 +65,7 @@ func TestGetPublicPageByIDRequiresPublishedOwningProject(t *testing.T) {
 func TestPublicPageRouteReturnsNotFoundForDrafts(t *testing.T) {
 	service, _ := publicPageFixture()
 	app := fiber.New()
-	app.Get("/api/v1/pages/public/:projectid/:pageid", handlers.NewPageHandler(service).GetPublicByID)
+	app.Get("/api/v1/pages/public/:projectid/:pageid", editor.NewPageHandler(service).GetPublicByID)
 	for path, want := range map[string]int{
 		"/api/v1/pages/public/published/pub-page":   fiber.StatusOK,
 		"/api/v1/pages/public/draft/draft-page":     fiber.StatusNotFound,

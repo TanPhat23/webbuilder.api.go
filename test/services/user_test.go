@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"my-go-app/internal/models"
-	"my-go-app/internal/services"
+	usersmod "my-go-app/internal/modules/users"
 	test "my-go-app/test/mockrepo"
 )
 
@@ -15,7 +15,7 @@ func TestGetUserByID_Success(t *testing.T) {
 	mock.SetGetByID(func(ctx context.Context, id string) (*models.User, error) {
 		return &models.User{Id: id, Email: "test@example.com"}, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByID(context.Background(), "123")
 	if err != nil {
@@ -28,7 +28,7 @@ func TestGetUserByID_Success(t *testing.T) {
 
 func TestGetUserByID_EmptyID(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByID(context.Background(), "")
 	if err == nil {
@@ -47,7 +47,7 @@ func TestGetUserByID_UserNotFound(t *testing.T) {
 	mock.SetGetByID(func(ctx context.Context, id string) (*models.User, error) {
 		return nil, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByID(context.Background(), "123")
 	if err == nil {
@@ -66,7 +66,7 @@ func TestGetUserByID_RepoError(t *testing.T) {
 	mock.SetGetByID(func(ctx context.Context, id string) (*models.User, error) {
 		return nil, errors.New("repo error")
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByID(context.Background(), "123")
 	if err == nil {
@@ -85,7 +85,7 @@ func TestGetUserByEmail_Success(t *testing.T) {
 	mock.SetGetByEmail(func(ctx context.Context, email string) (*models.User, error) {
 		return &models.User{Id: "123", Email: email}, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByEmail(context.Background(), "test@example.com")
 	if err != nil {
@@ -98,7 +98,7 @@ func TestGetUserByEmail_Success(t *testing.T) {
 
 func TestGetUserByEmail_EmptyEmail(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByEmail(context.Background(), "")
 	if err == nil {
@@ -117,7 +117,7 @@ func TestGetUserByEmail_UserNotFound(t *testing.T) {
 	mock.SetGetByEmail(func(ctx context.Context, email string) (*models.User, error) {
 		return nil, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByEmail(context.Background(), "test@example.com")
 	if err == nil {
@@ -136,7 +136,7 @@ func TestGetUserByEmail_RepoError(t *testing.T) {
 	mock.SetGetByEmail(func(ctx context.Context, email string) (*models.User, error) {
 		return nil, errors.New("repo error")
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByEmail(context.Background(), "test@example.com")
 	if err == nil {
@@ -155,7 +155,7 @@ func TestGetUserByUsername_Success(t *testing.T) {
 	mock.SetGetByUsername(func(ctx context.Context, username string) (*models.User, error) {
 		return &models.User{Id: "123", Email: "test@example.com"}, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByUsername(context.Background(), "testuser")
 	if err != nil {
@@ -168,7 +168,7 @@ func TestGetUserByUsername_Success(t *testing.T) {
 
 func TestGetUserByUsername_EmptyUsername(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByUsername(context.Background(), "")
 	if err == nil {
@@ -187,7 +187,7 @@ func TestGetUserByUsername_UserNotFound(t *testing.T) {
 	mock.SetGetByUsername(func(ctx context.Context, username string) (*models.User, error) {
 		return nil, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByUsername(context.Background(), "testuser")
 	if err == nil {
@@ -206,7 +206,7 @@ func TestGetUserByUsername_RepoError(t *testing.T) {
 	mock.SetGetByUsername(func(ctx context.Context, username string) (*models.User, error) {
 		return nil, errors.New("repo error")
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByUsername(context.Background(), "testuser")
 	if err == nil {
@@ -222,7 +222,7 @@ func TestGetUserByUsername_RepoError(t *testing.T) {
 
 func TestGetUserByID_WhitespaceID(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByID(context.Background(), "   ")
 	if err == nil {
@@ -238,7 +238,7 @@ func TestGetUserByID_WhitespaceID(t *testing.T) {
 
 func TestGetUserByEmail_WhitespaceEmail(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByEmail(context.Background(), "   \t\n  ")
 	if err == nil {
@@ -254,7 +254,7 @@ func TestGetUserByEmail_WhitespaceEmail(t *testing.T) {
 
 func TestGetUserByUsername_WhitespaceUsername(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	user, err := service.GetByUsername(context.Background(), "  \n  ")
 	if err == nil {
@@ -277,7 +277,7 @@ func TestSearchUsers_Success(t *testing.T) {
 	mock.SetSearch(func(ctx context.Context, query string) ([]models.User, error) {
 		return users, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	result, err := service.Search(context.Background(), "john")
 	if err != nil {
@@ -290,7 +290,7 @@ func TestSearchUsers_Success(t *testing.T) {
 
 func TestSearchUsers_EmptyQuery(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	result, err := service.Search(context.Background(), "")
 	if err == nil {
@@ -306,7 +306,7 @@ func TestSearchUsers_EmptyQuery(t *testing.T) {
 
 func TestSearchUsers_WhitespaceQuery(t *testing.T) {
 	mock := test.NewMockUserRepo()
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	result, err := service.Search(context.Background(), "   \t  ")
 	if err == nil {
@@ -325,7 +325,7 @@ func TestSearchUsers_RepositoryError(t *testing.T) {
 	mock.SetSearch(func(ctx context.Context, query string) ([]models.User, error) {
 		return nil, errors.New("repo error")
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	result, err := service.Search(context.Background(), "john")
 	if err == nil {
@@ -344,7 +344,7 @@ func TestSearchUsers_EmptyResult(t *testing.T) {
 	mock.SetSearch(func(ctx context.Context, query string) ([]models.User, error) {
 		return []models.User{}, nil
 	})
-	service := services.NewUserService(mock)
+	service := usersmod.NewService(mock)
 
 	result, err := service.Search(context.Background(), "nonexistent")
 	if err != nil {
