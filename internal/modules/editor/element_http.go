@@ -121,14 +121,15 @@ func (h *ElementHandler) ListPublic(c fiber.Ctx) error {
 		if snap, snapErr := loader.GetActivePublishSnapshot(c.RequestCtx(), projectID); snapErr == nil && snap != nil {
 			var snapElements []models.Element
 			if uErr := json.Unmarshal(snap.Elements, &snapElements); uErr == nil {
-				filtered := make([]models.Element, 0, len(snapElements))
-				for _, el := range snapElements {
+				editorElements := make([]models.EditorElement, 0, len(snapElements))
+				for i := range snapElements {
+					el := snapElements[i]
 					if el.PageId != nil && protectedPages[*el.PageId] {
 						continue
 					}
-					filtered = append(filtered, el)
+					editorElements = append(editorElements, &el)
 				}
-				return utils.SendJSON(c, fiber.StatusOK, filtered)
+				return utils.SendJSON(c, fiber.StatusOK, utils.BuildElementTree(editorElements))
 			}
 		}
 	}
@@ -207,13 +208,14 @@ func (h *ElementHandler) ListPublicByPageIDs(c fiber.Ctx) error {
 				for _, pid := range pageIDs {
 					wanted[pid] = true
 				}
-				filtered := make([]models.Element, 0, len(snapElements))
-				for _, el := range snapElements {
+				editorElements := make([]models.EditorElement, 0, len(snapElements))
+				for i := range snapElements {
+					el := snapElements[i]
 					if el.PageId != nil && wanted[*el.PageId] {
-						filtered = append(filtered, el)
+						editorElements = append(editorElements, &el)
 					}
 				}
-				return utils.SendJSON(c, fiber.StatusOK, filtered)
+				return utils.SendJSON(c, fiber.StatusOK, utils.BuildElementTree(editorElements))
 			}
 		}
 	}
