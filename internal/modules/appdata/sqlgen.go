@@ -36,8 +36,11 @@ func ident(name string) string {
 	return q
 }
 
+// Qualified returns "schema"."table" after validating both identifiers.
+func Qualified(schema, table string) string { return ident(schema) + "." + ident(table) }
+
 // qualified is "schema"."table".
-func qualified(schema, table string) string { return ident(schema) + "." + ident(table) }
+func qualified(schema, table string) string { return Qualified(schema, table) }
 
 // sqlType is the PostgreSQL type of a column.
 func (c *Column) sqlType() string {

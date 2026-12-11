@@ -1,8 +1,7 @@
-package handlers
+package appdata
 
 import (
-	"my-go-app/internal/appdata"
-	"my-go-app/internal/repositories"
+	"my-go-app/internal/platform/httpx"
 	"my-go-app/pkg/utils"
 	"net/http"
 
@@ -15,26 +14,35 @@ const maxVisitorRequestBytes = 256 << 10
 // maxVisitorRequestsPerApp is how many requests one app may have in flight at once.
 const maxVisitorRequestsPerApp = 25
 
-// AppDataPublicHandler serves a published site's visitors. It never acts as a builder: what a
+// VisitorHandler serves a published site's visitors. It never acts as a builder: what a
 // visitor can do is decided by the row-level security policies generated from the table's access
 // rules, whatever the request says.
-type AppDataPublicHandler struct {
-	svc      AppDataService
-	visitors siteVisitorResolver
-	limiter  *appdata.Limiter
+type VisitorHandler struct {
+	svc      DataService
+	visitors httpx.SiteVisitorResolver
+	limiter  *Limiter
 }
 
-func NewAppDataPublicHandler(svc AppDataService, projectRepo repositories.ProjectRepositoryInterface) *AppDataPublicHandler {
-	return &AppDataPublicHandler{
+// NewVisitorHandler constructs a VisitorHandler; svc may be nil to answer 503.
+func NewVisitorHandler(svc DataService, projects httpx.PublicProjectGetter) *VisitorHandler {
+	return &VisitorHandler{
 		svc:      svc,
-		visitors: siteVisitorResolver{projectRepo: projectRepo},
-		limiter:  appdata.NewLimiter(maxVisitorRequestsPerApp),
+		visitors: httpx.SiteVisitorResolver{Projects: projects},
+		limiter:  NewLimiter(maxVisitorRequestsPerApp),
 	}
 }
 
-// session identifies the visitor, or answers the request itself (and reports done) when it
-// cannot go on.
-func (h *AppDataPublicHandler) begin(c fiber.Ctx) (sess appdata.Session, projectID string, release func(), done bool, err error) {
+// RegisterRoutes mounts the public visitor app-data routes onto r.
+func (h *VisitorHandler) RegisterRoutes(r *httpx.Router) {
+	pub := "/public/projects/:projectId/app-data"
+	r.Public(fiber.MethodPost, pub+"/query", h.Query)
+	r.Public(fiber.MethodPost, pub+"/tables/:table/rows", h.InsertRow)
+	r.Public(fiber.MethodPatch, pub+"/tables/:table/rows/:id", h.UpdateRow)
+	r.Public(fiber.MethodDelete, pub+"/tables/:table/rows/:id", h.DeleteRow)
+}
+
+// begin identifies the visitor, enforces size & concurrency limits, or writes the rejection response.
+func (h *VisitorHandler) begin(c fiber.Ctx) (sess Session, projectID string, release func(), done bool, err error) {
 	if h.svc == nil {
 		return sess, "", nil, true, utils.SendJSON(c, fiber.StatusServiceUnavailable, fiber.Map{"error": "App data is not enabled on this server"})
 	}
@@ -42,14 +50,14 @@ func (h *AppDataPublicHandler) begin(c fiber.Ctx) (sess appdata.Session, project
 	if len(c.Body()) > maxVisitorRequestBytes {
 		return sess, "", nil, true, utils.SendJSON(c, fiber.StatusRequestEntityTooLarge, fiber.Map{"error": "Request is too large"})
 	}
-	visitor, presented := h.visitors.resolve(c, projectID)
+	visitor, presented := h.visitors.Resolve(c, projectID)
 	if presented && visitor == nil {
 		// Credentials that do not check out are an error, not an anonymous request: treating an
 		// expired token as "signed out" would make rows silently vanish from the site.
 		return sess, "", nil, true, utils.SendJSON(c, fiber.StatusUnauthorized, fiber.Map{"error": "Your session is not valid. Please sign in again."})
 	}
 	if visitor != nil {
-		sess = appdata.Session{UserID: visitor.UserID, Roles: visitor.Roles}
+		sess = Session{UserID: visitor.UserID, Roles: visitor.Roles}
 	}
 	rel, ok := h.limiter.Acquire(projectID)
 	if !ok {
@@ -59,24 +67,24 @@ func (h *AppDataPublicHandler) begin(c fiber.Ctx) (sess appdata.Session, project
 	return sess, projectID, rel, false, nil
 }
 
-func (h *AppDataPublicHandler) Query(c fiber.Ctx) error {
+func (h *VisitorHandler) Query(c fiber.Ctx) error {
 	sess, projectID, release, done, err := h.begin(c)
 	if done {
 		return err
 	}
 	defer release()
-	var q appdata.Query
+	var q Query
 	if err := c.Bind().Body(&q); err != nil {
 		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid request body"})
 	}
 	res, err := h.svc.Query(c.RequestCtx(), projectID, sess, q)
 	if err != nil {
-		return appDataError(c, err)
+		return WriteError(c, err)
 	}
 	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"rows": res.Rows, "total": res.Total})
 }
 
-func (h *AppDataPublicHandler) InsertRow(c fiber.Ctx) error {
+func (h *VisitorHandler) InsertRow(c fiber.Ctx) error {
 	sess, projectID, release, done, err := h.begin(c)
 	if done {
 		return err
@@ -88,12 +96,12 @@ func (h *AppDataPublicHandler) InsertRow(c fiber.Ctx) error {
 	}
 	row, err := h.svc.Insert(c.RequestCtx(), projectID, sess, c.Params("table"), values)
 	if err != nil {
-		return appDataError(c, err)
+		return WriteError(c, err)
 	}
 	return utils.SendJSON(c, fiber.StatusCreated, row)
 }
 
-func (h *AppDataPublicHandler) UpdateRow(c fiber.Ctx) error {
+func (h *VisitorHandler) UpdateRow(c fiber.Ctx) error {
 	sess, projectID, release, done, err := h.begin(c)
 	if done {
 		return err
@@ -105,58 +113,19 @@ func (h *AppDataPublicHandler) UpdateRow(c fiber.Ctx) error {
 	}
 	row, err := h.svc.Update(c.RequestCtx(), projectID, sess, c.Params("table"), c.Params("id"), values)
 	if err != nil {
-		return appDataError(c, err)
+		return WriteError(c, err)
 	}
 	return utils.SendJSON(c, fiber.StatusOK, row)
 }
 
-func (h *AppDataPublicHandler) DeleteRow(c fiber.Ctx) error {
+func (h *VisitorHandler) DeleteRow(c fiber.Ctx) error {
 	sess, projectID, release, done, err := h.begin(c)
 	if done {
 		return err
 	}
 	defer release()
 	if err := h.svc.Delete(c.RequestCtx(), projectID, sess, c.Params("table"), c.Params("id")); err != nil {
-		return appDataError(c, err)
+		return WriteError(c, err)
 	}
 	return utils.SendNoContent(c)
-}
-
-func (h *AppDataPublicHandler) PlaceOrder(c fiber.Ctx) error {
-	sess, projectID, release, done, err := h.begin(c)
-	if done {
-		return err
-	}
-	defer release()
-	var input appdata.PlaceOrderInput
-	if err := c.Bind().Body(&input); err != nil {
-		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid request body"})
-	}
-	res, err := h.svc.PlaceOrder(c.RequestCtx(), projectID, sess, input)
-	if err != nil {
-		return appDataError(c, err)
-	}
-	return utils.SendJSON(c, fiber.StatusCreated, res)
-}
-
-func (h *AppDataPublicHandler) PayOSWebhook(c fiber.Ctx) error {
-	if h.svc == nil {
-		return utils.SendJSON(c, fiber.StatusServiceUnavailable, fiber.Map{"error": "App data is not enabled on this server"})
-	}
-	projectID := c.Params("projectId")
-	if len(c.Body()) > maxVisitorRequestBytes {
-		return utils.SendJSON(c, fiber.StatusRequestEntityTooLarge, fiber.Map{"error": "Request is too large"})
-	}
-	release, ok := h.limiter.Acquire(projectID)
-	if !ok {
-		c.Set("Retry-After", "1")
-		return utils.SendJSON(c, fiber.StatusTooManyRequests, fiber.Map{"error": "This site is busy, please try again in a moment"})
-	}
-	defer release()
-
-	res, err := h.svc.HandlePayOSWebhook(c.RequestCtx(), projectID, c.Body())
-	if err != nil {
-		return appDataError(c, err)
-	}
-	return utils.SendJSON(c, fiber.StatusOK, res)
 }

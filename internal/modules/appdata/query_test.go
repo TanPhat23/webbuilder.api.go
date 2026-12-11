@@ -454,7 +454,7 @@ func TestAnonymousInsertNeedsToBeAbleToReadTheRowBack(t *testing.T) {
 	s.Tables[2].Access.Create = AccessRule{Mode: AccessPublic}
 	f.mustApply(t, s, 0)
 	sf := storeFixture{migFixture: f, schema: s}
-	if _, err := sf.insert(t, visitor, "orders", map[string]any{"note": "guest"}); !errors.Is(classify(err), ErrNotPermitted) {
+	if _, err := sf.insert(t, visitor, "orders", map[string]any{"note": "guest"}); !errors.Is(Classify(err), ErrNotPermitted) {
 		t.Fatalf("expected the anonymous insert to be refused, got %v", err)
 	}
 	if _, err := sf.insert(t, alice, "orders", map[string]any{"note": "signed in"}); err != nil {

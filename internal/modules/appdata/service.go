@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -13,21 +12,18 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// Sealer encrypts and decrypts per-project integration secrets (e.g. figma.SecretBox).
-type Sealer interface {
-	Seal(plain, associated []byte) ([]byte, error)
-	Open(sealed, associated []byte) ([]byte, error)
+// Runner provides isolated per-app transaction execution for higher-level modules such as commerce.
+type Runner interface {
+	Stored(ctx context.Context, projectID string) (Stored, error)
+	WithAppTx(ctx context.Context, projectID string, sess Session, fn func(tx *gorm.DB) error) error
 }
 
 // Service is what the HTTP layer uses. Schema changes go through the admin connection, which owns
 // the app database. Reads and writes of app data go through the pooled login, one app role per
 // request (see WithApp).
 type Service struct {
-	Migrator     *Migrator
-	Pooled       *gorm.DB
-	Sealer       Sealer
-	HTTPClient   *http.Client
-	PayOSBaseURL string // optional override for tests; defaults to PayOSDefaultBaseURL
+	Migrator *Migrator
+	Pooled   *gorm.DB
 }
 
 // ServiceConfig says where the app database lives. Pooled may be empty to reuse Admin, which is only
@@ -171,14 +167,21 @@ func (s *Service) Delete(ctx context.Context, projectID string, sess Session, ta
 	return nil
 }
 
+// WithAppTx executes fn inside an isolated per-app transaction using DefaultVisitorLimits
+// and classifies PostgreSQL constraint/permission errors into safe domain errors.
+func (s *Service) WithAppTx(ctx context.Context, projectID string, sess Session, fn func(tx *gorm.DB) error) error {
+	err := WithApp(ctx, s.Pooled, projectID, sess, DefaultVisitorLimits, fn)
+	return Classify(err)
+}
+
 func (s *Service) mutate(ctx context.Context, projectID string, sess Session, q SQL) ([]Row, error) {
 	var rows []Row
-	err := WithApp(ctx, s.Pooled, projectID, sess, DefaultVisitorLimits, func(tx *gorm.DB) error {
+	err := s.WithAppTx(ctx, projectID, sess, func(tx *gorm.DB) error {
 		var e error
 		rows, e = RunMutation(tx, q)
 		return e
 	})
-	return rows, classify(err)
+	return rows, err
 }
 
 var (
@@ -191,9 +194,9 @@ var (
 	ErrConstraint = errors.New("appdata: the data breaks a rule of this table")
 )
 
-// classify turns database errors from user data into errors that are safe to show. Anything else
+// Classify turns database errors from user data into errors that are safe to show. Anything else
 // is returned as is for the caller to log, never to show.
-func classify(err error) error {
+func Classify(err error) error {
 	if err == nil {
 		return nil
 	}

@@ -99,13 +99,24 @@ func systemColumn(name string) (colRef, bool) {
 	return colRef{}, false
 }
 
-func (s Schema) tableByName(name string) (*Table, error) {
+// TableByName returns the table with the given name from s, or an ErrInvalidQuery error.
+func (s Schema) TableByName(name string) (*Table, error) {
 	for i := range s.Tables {
 		if s.Tables[i].Name == name {
 			return &s.Tables[i], nil
 		}
 	}
 	return nil, badQuery("unknown table %q", name)
+}
+
+func (s Schema) tableByName(name string) (*Table, error) {
+	return s.TableByName(name)
+}
+
+// HasColumn reports whether t defines a system or user column with the given name.
+func (t *Table) HasColumn(name string) bool {
+	_, err := t.resolve(name)
+	return err == nil
 }
 
 func (t *Table) resolve(name string) (colRef, error) {

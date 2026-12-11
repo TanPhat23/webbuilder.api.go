@@ -3,8 +3,11 @@ package routes
 import (
 	"context"
 	"encoding/json"
-	"my-go-app/internal/handlers"
 
+	"my-go-app/internal/modules/appdata"
+	"my-go-app/internal/modules/commerce"
+	"my-go-app/internal/modules/payments"
+	"my-go-app/internal/platform/httpx"
 	"my-go-app/internal/repositories"
 	"my-go-app/internal/services"
 	"my-go-app/pkg/middleware"
@@ -14,6 +17,11 @@ import (
 )
 
 const rbacSyncChannel = "rbac:access:changed"
+
+// Module mounts routes onto an httpx.Router.
+type Module interface {
+	RegisterRoutes(r *httpx.Router)
+}
 
 func publishAccessChange(rdb *redis.Client) func(projectID, userID string) {
 	if rdb == nil {
@@ -31,9 +39,13 @@ func publishAccessChange(rdb *redis.Client) func(projectID, userID string) {
 	}
 }
 
-func Register(app *fiber.App, repos *repositories.Repositories, storage services.ObjectStorage, invitationService *services.InvitationService, redisClient *redis.Client, appData ...handlers.AppDataService) {
-	publicGroup := app.Group("/api/v1")
-	privateGroup := app.Group("/api/v1", middleware.NewAuthenticate(repos.AgentTokenRepository))
+func Register(app *fiber.App, repos *repositories.Repositories, storage services.ObjectStorage, invitationService *services.InvitationService, redisClient *redis.Client, modules ...Module) {
+	api := app.Group("/api/v1")
+	authorizer := services.NewProjectAuthorizer(repos.ProjectRepository)
+	router := httpx.NewRouter(api, middleware.NewAuthenticate(repos.AgentTokenRepository), authorizer)
+
+	publicGroup := router.PublicFiberRouter()
+	privateGroup := router.PrivateFiberRouter()
 
 	onAccessChanged := publishAccessChange(redisClient)
 
@@ -67,10 +79,18 @@ func Register(app *fiber.App, repos *repositories.Repositories, storage services
 	RegisterWorkflows(privateGroup, repos)
 	RegisterNotifications(privateGroup, repos)
 
-	// The app database is optional. Without it the routes answer 503 instead of 404.
-	var appDataService handlers.AppDataService
-	if len(appData) > 0 {
-		appDataService = appData[0]
+	// Mount modular monolith modules; when none are passed (e.g. legacy route tests),
+	// mount the appdata/payments/commerce modules in disabled (503) mode so route tables stay complete.
+	if len(modules) == 0 {
+		modules = []Module{
+			appdata.New(appdata.Deps{Projects: repos.ProjectRepository}),
+			payments.New(payments.Deps{}),
+			commerce.New(commerce.Deps{Projects: repos.ProjectRepository}),
+		}
 	}
-	RegisterAppData(publicGroup, privateGroup, repos, appDataService)
+	for _, m := range modules {
+		if m != nil {
+			m.RegisterRoutes(router)
+		}
+	}
 }

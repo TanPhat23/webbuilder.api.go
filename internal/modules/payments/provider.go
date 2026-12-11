@@ -1,4 +1,4 @@
-package appdata
+package payments
 
 import (
 	"bytes"
@@ -15,24 +15,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 const (
 	PayOSDefaultBaseURL = "https://api-merchant.payos.vn"
-	providerPayOS       = "payos"
+	ProviderPayOS       = "payos"
 )
 
 var (
+	// ErrInvalidConfig means payment provider configuration input is invalid.
+	ErrInvalidConfig = errors.New("payments: invalid payment configuration")
 	// ErrPaymentNotConfigured means the project has not configured credentials for the payment provider.
-	ErrPaymentNotConfigured = errors.New("appdata: payment provider is not configured")
+	ErrPaymentNotConfigured = errors.New("payments: payment provider is not configured")
 	// ErrEncryptionUnavailable means the server has no encryption key configured to seal secrets.
-	ErrEncryptionUnavailable = errors.New("appdata: secret encryption is not configured on this server")
+	ErrEncryptionUnavailable = errors.New("payments: secret encryption is not configured on this server")
 	// ErrInvalidWebhook means a payment webhook failed signature or payload verification.
-	ErrInvalidWebhook = errors.New("appdata: invalid payment webhook")
+	ErrInvalidWebhook = errors.New("payments: invalid payment webhook")
 	// ErrPaymentProvider means the upstream payment provider returned an error.
-	ErrPaymentProvider = errors.New("appdata: payment provider request failed")
+	ErrPaymentProvider = errors.New("payments: payment provider request failed")
 )
 
 // CreatePaymentLinkRequest is the provider-agnostic input for creating a hosted checkout link.
@@ -87,7 +87,7 @@ type PayOSProvider struct {
 	HTTPClient *http.Client
 }
 
-func (p *PayOSProvider) Name() string { return providerPayOS }
+func (p *PayOSProvider) Name() string { return ProviderPayOS }
 
 func (p *PayOSProvider) baseURL() string {
 	if strings.TrimSpace(p.BaseURL) != "" {
@@ -242,7 +242,7 @@ func (p *PayOSProvider) VerifyWebhook(payload []byte) (WebhookEvent, error) {
 	dataCode, _ := envelope.Data["code"].(string)
 	paid := (envelope.Code == "00" || envelope.Success) && (dataCode == "" || dataCode == "00")
 	return WebhookEvent{
-		Provider:  providerPayOS,
+		Provider:  ProviderPayOS,
 		EventKey:  fmt.Sprintf("order:%d", orderCode),
 		OrderCode: orderCode,
 		Amount:    amount,
@@ -264,202 +264,4 @@ func jsonInt64(v any) (int64, error) {
 	default:
 		return 0, errors.New("not a number")
 	}
-}
-
-func (s *Service) newPayOSProvider(cfg PayOSConfig) *PayOSProvider {
-	return &PayOSProvider{
-		Config:     cfg,
-		BaseURL:    s.PayOSBaseURL,
-		HTTPClient: s.HTTPClient,
-	}
-}
-
-func paymentAssociatedData(projectID, provider string) []byte {
-	return []byte("appdata-payment:" + projectID + ":" + provider)
-}
-
-func hintLast4(value string) string {
-	v := strings.TrimSpace(value)
-	if len(v) <= 4 {
-		return v
-	}
-	return "..." + v[len(v)-4:]
-}
-
-// SavePayOSConfig encrypts and stores a project's payOS credentials in appmeta.payment_configs.
-func (s *Service) SavePayOSConfig(ctx context.Context, projectID string, cfg PayOSConfig) (PayOSStatus, error) {
-	if s.Sealer == nil {
-		return PayOSStatus{}, ErrEncryptionUnavailable
-	}
-	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
-	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
-	cfg.ChecksumKey = strings.TrimSpace(cfg.ChecksumKey)
-	if cfg.ClientID == "" || cfg.APIKey == "" || cfg.ChecksumKey == "" {
-		return PayOSStatus{}, fmt.Errorf("%w: clientId, apiKey, and checksumKey are required", ErrInvalidAction)
-	}
-	plain, err := json.Marshal(cfg)
-	if err != nil {
-		return PayOSStatus{}, err
-	}
-	sealed, err := s.Sealer.Seal(plain, paymentAssociatedData(projectID, providerPayOS))
-	if err != nil {
-		return PayOSStatus{}, err
-	}
-	hint := hintLast4(cfg.ClientID)
-	err = quiet(ctx, s.Migrator.DB).Exec(
-		`INSERT INTO `+metaSchema+`.payment_configs (project_id, provider, sealed, hint, updated_at)
-		 VALUES (?, ?, ?, ?, now())
-		 ON CONFLICT (project_id, provider) DO UPDATE
-		 SET sealed = EXCLUDED.sealed, hint = EXCLUDED.hint, updated_at = now()`,
-		projectID, providerPayOS, sealed, hint,
-	).Error
-	if err != nil {
-		return PayOSStatus{}, err
-	}
-	return PayOSStatus{Configured: true, ClientIDHint: hint}, nil
-}
-
-// GetPayOSStatus reports whether a project has payOS configured, without returning any secret.
-func (s *Service) GetPayOSStatus(ctx context.Context, projectID string) (PayOSStatus, error) {
-	rows, err := quiet(ctx, s.Migrator.DB).Raw(
-		`SELECT hint FROM `+metaSchema+`.payment_configs WHERE project_id = ? AND provider = ?`,
-		projectID, providerPayOS,
-	).Rows()
-	if err != nil {
-		return PayOSStatus{}, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return PayOSStatus{Configured: false}, rows.Err()
-	}
-	var hint string
-	if err := rows.Scan(&hint); err != nil {
-		return PayOSStatus{}, err
-	}
-	return PayOSStatus{Configured: true, ClientIDHint: hint}, nil
-}
-
-// DeletePayOSConfig removes a project's payOS credentials.
-func (s *Service) DeletePayOSConfig(ctx context.Context, projectID string) error {
-	return quiet(ctx, s.Migrator.DB).Exec(
-		`DELETE FROM `+metaSchema+`.payment_configs WHERE project_id = ? AND provider = ?`,
-		projectID, providerPayOS,
-	).Error
-}
-
-func (s *Service) loadPayOSConfig(ctx context.Context, projectID string) (PayOSConfig, error) {
-	if s.Sealer == nil {
-		return PayOSConfig{}, ErrEncryptionUnavailable
-	}
-	rows, err := quiet(ctx, s.Migrator.DB).Raw(
-		`SELECT sealed FROM `+metaSchema+`.payment_configs WHERE project_id = ? AND provider = ?`,
-		projectID, providerPayOS,
-	).Rows()
-	if err != nil {
-		return PayOSConfig{}, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return PayOSConfig{}, err
-		}
-		return PayOSConfig{}, ErrPaymentNotConfigured
-	}
-	var sealed []byte
-	if err := rows.Scan(&sealed); err != nil {
-		return PayOSConfig{}, err
-	}
-	plain, err := s.Sealer.Open(sealed, paymentAssociatedData(projectID, providerPayOS))
-	if err != nil {
-		return PayOSConfig{}, err
-	}
-	var cfg PayOSConfig
-	if err := json.Unmarshal(plain, &cfg); err != nil {
-		return PayOSConfig{}, err
-	}
-	return cfg, nil
-}
-
-func (s *Service) recordOrderCode(ctx context.Context, projectID string, orderCode int64, orderID string, amount int64, provider string) error {
-	return quiet(ctx, s.Migrator.DB).Exec(
-		`INSERT INTO `+metaSchema+`.order_codes (project_id, order_code, order_id, amount, provider)
-		 VALUES (?, ?, ?, ?, ?)`,
-		projectID, orderCode, orderID, amount, provider,
-	).Error
-}
-
-// WebhookResult summarizes how a webhook was handled.
-type WebhookResult struct {
-	OrderID   string `json:"orderId,omitempty"`
-	OrderCode int64  `json:"orderCode,omitempty"`
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Paid      bool   `json:"paid"`
-}
-
-// HandlePayOSWebhook verifies the webhook signature, checks amount and idempotency, and marks
-// the matching order paid. Duplicate deliveries are acknowledged cleanly without re-applying.
-func (s *Service) HandlePayOSWebhook(ctx context.Context, projectID string, rawPayload []byte) (WebhookResult, error) {
-	cfg, err := s.loadPayOSConfig(ctx, projectID)
-	if err != nil {
-		return WebhookResult{}, err
-	}
-	event, err := s.newPayOSProvider(cfg).VerifyWebhook(rawPayload)
-	if err != nil {
-		return WebhookResult{}, err
-	}
-	if !event.Paid {
-		return WebhookResult{OrderCode: event.OrderCode, Paid: false}, nil
-	}
-
-	// Look up the server-recorded orderCode & expected amount.
-	var orderID string
-	var expectedAmount int64
-	rows, err := quiet(ctx, s.Migrator.DB).Raw(
-		`SELECT order_id, amount FROM `+metaSchema+`.order_codes WHERE project_id = ? AND order_code = ?`,
-		projectID, event.OrderCode,
-	).Rows()
-	if err != nil {
-		return WebhookResult{}, err
-	}
-	if !rows.Next() {
-		rows.Close()
-		return WebhookResult{}, fmt.Errorf("%w: unknown orderCode %d", ErrInvalidWebhook, event.OrderCode)
-	}
-	if err := rows.Scan(&orderID, &expectedAmount); err != nil {
-		rows.Close()
-		return WebhookResult{}, err
-	}
-	rows.Close()
-
-	if event.Amount != expectedAmount {
-		return WebhookResult{}, fmt.Errorf("%w: amount mismatch (got %d, expected %d)", ErrInvalidWebhook, event.Amount, expectedAmount)
-	}
-
-	// Idempotency guard: insert once per (project_id, provider, event_key).
-	txRes := quiet(ctx, s.Migrator.DB).Exec(
-		`INSERT INTO `+metaSchema+`.payment_events (project_id, provider, event_key, order_id, amount, status)
-		 VALUES (?, ?, ?, ?, ?, 'paid')
-		 ON CONFLICT (project_id, provider, event_key) DO NOTHING`,
-		projectID, providerPayOS, event.EventKey, orderID, event.Amount,
-	)
-	if txRes.Error != nil {
-		return WebhookResult{}, txRes.Error
-	}
-	if txRes.RowsAffected == 0 {
-		return WebhookResult{OrderID: orderID, OrderCode: event.OrderCode, Duplicate: true, Paid: true}, nil
-	}
-
-	// Mark the order paid inside the app's own isolated schema.
-	schemaName := SchemaName(projectID)
-	err = WithApp(ctx, s.Pooled, projectID, Session{IsBuilder: true}, DefaultVisitorLimits, func(tx *gorm.DB) error {
-		updateSQL := fmt.Sprintf(
-			`UPDATE %s SET "status" = 'paid', "updated_at" = now() WHERE "id" = ? AND "status" = 'pending'`,
-			qualified(schemaName, "orders"),
-		)
-		return tx.Exec(updateSQL, orderID).Error
-	})
-	if err != nil {
-		return WebhookResult{}, classify(err)
-	}
-	return WebhookResult{OrderID: orderID, OrderCode: event.OrderCode, Paid: true}, nil
 }

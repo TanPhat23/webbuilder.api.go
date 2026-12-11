@@ -11,7 +11,9 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"my-go-app/internal/auth"
+	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
+	"my-go-app/internal/platform/httpx"
 )
 
 type fakeTokenLookup struct {
@@ -26,6 +28,19 @@ func (f *fakeTokenLookup) GetActiveByHash(_ context.Context, hash string) (*mode
 func (f *fakeTokenLookup) Touch(_ context.Context, id string, _ time.Time) error {
 	f.touched = append(f.touched, id)
 	return nil
+}
+
+type fakeAuthorizer struct {
+	allow bool
+}
+
+func (f fakeAuthorizer) RequireProjectPermission(_ string, _ authz.Permission) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		if !f.allow {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "forbidden"})
+		}
+		return c.Next()
+	}
 }
 
 func TestAuthenticateMiddleware_AgentTokenValidAndRevoked(t *testing.T) {
@@ -129,84 +144,22 @@ func TestAuthenticateMiddleware_TestBypassAndProdGuard(t *testing.T) {
 	}
 }
 
-// The visitor routes of the app data layer carry their own identity (a signed site assertion or a
-// site token) and are open to the middleware; the builder routes under /projects/ are not.
-func TestAuthenticateMiddleware_AppDataVisitorRoutesArePublicAndBuilderRoutesAreNot(t *testing.T) {
+func TestAuthenticateMiddleware_AlwaysAuthenticatesDirectRequestsAndGenericJWTError(t *testing.T) {
 	app := fiber.New()
 	app.Use(NewAuthenticate(nil))
 	app.All("/*", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
 
-	base := "/api/v1/public/projects/p1/app-data"
-	cases := []struct {
-		method string
-		path   string
-		want   int
-	}{
-		{fiber.MethodPost, base + "/query", fiber.StatusOK},
-		{fiber.MethodPost, base + "/tables/orders/rows", fiber.StatusOK},
-		{fiber.MethodPatch, base + "/tables/orders/rows/r1", fiber.StatusOK},
-		{fiber.MethodDelete, base + "/tables/orders/rows/r1", fiber.StatusOK},
-		{fiber.MethodPost, base + "/actions/place-order", fiber.StatusOK},
-		{fiber.MethodPost, base + "/webhooks/payos", fiber.StatusOK},
-		{fiber.MethodPost, base + "/actions/unknown", fiber.StatusUnauthorized},
-		{fiber.MethodPost, base + "/webhooks/unknown", fiber.StatusUnauthorized},
-		{fiber.MethodPut, "/api/v1/projects/p1/app-data/integrations/payos", fiber.StatusUnauthorized},
-		// Shapes that are not one of those routes stay closed.
-		{fiber.MethodGet, base + "/query", fiber.StatusOK}, // GET under /public/ was already open
-		{fiber.MethodPut, base + "/query", fiber.StatusUnauthorized},
-		{fiber.MethodPost, base + "/query/extra", fiber.StatusUnauthorized},
-		{fiber.MethodPost, base + "/tables/orders", fiber.StatusUnauthorized},
-		{fiber.MethodPost, base + "/tables//rows", fiber.StatusUnauthorized},
-		{fiber.MethodPatch, base + "/tables/orders/rows", fiber.StatusUnauthorized},
-		{fiber.MethodDelete, base + "/tables/orders/rows/r1/extra", fiber.StatusUnauthorized},
-		{fiber.MethodPost, "/api/v1/public/projects//app-data/query", fiber.StatusUnauthorized},
-		{fiber.MethodPost, "/api/v1/public/projects/p1/app-datax/query", fiber.StatusUnauthorized},
-		// The builder routes always need a signed-in user.
-		{fiber.MethodPost, "/api/v1/projects/p1/app-data/query", fiber.StatusUnauthorized},
-		{fiber.MethodPut, "/api/v1/projects/p1/app-data/schema", fiber.StatusUnauthorized},
-		{fiber.MethodGet, "/api/v1/projects/p1/app-data/schema", fiber.StatusUnauthorized},
-	}
-	for _, tc := range cases {
+	// Without isPublicRoute(), NewAuthenticate rejects EVERY unauthenticated request that reaches it,
+	// regardless of URL shape.
+	for _, tc := range []struct{ method, path string }{
+		{fiber.MethodGet, "/api/v1/public/content"},
+		{fiber.MethodPost, "/api/v1/public/projects/p1/app-data/query"},
+		{fiber.MethodPost, "/api/v1/preview/exchange"},
+		{fiber.MethodGet, "/api/v1/projects/p1"},
+	} {
 		resp, err := app.Test(httptest.NewRequest(tc.method, tc.path, nil))
-		if err != nil || resp.StatusCode != tc.want {
-			t.Fatalf("%s %s: status=%v want=%d err=%v", tc.method, tc.path, resp, tc.want, err)
-		}
-	}
-}
-
-func TestAuthenticateMiddleware_PublicRouteTighteningAndGenericJWTError(t *testing.T) {
-	app := fiber.New()
-	app.Use(NewAuthenticate(nil))
-	app.All("/*", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
-
-	cases := []struct {
-		method string
-		path   string
-		want   int
-	}{
-		{fiber.MethodGet, "/api/v1/public/content", fiber.StatusOK},
-		{fiber.MethodGet, "/api/v1/projects/public/p1", fiber.StatusOK},
-		{fiber.MethodGet, "/api/v1/elements/public/p1", fiber.StatusOK},
-		{fiber.MethodGet, "/api/v1/pages/public/p1", fiber.StatusOK},
-		{fiber.MethodPost, "/api/v1/public/projects/p1/collections/contact/items", fiber.StatusOK},
-		{fiber.MethodDelete, "/api/v1/public/projects/p1/collections/contact/items/it-1", fiber.StatusOK},
-		{fiber.MethodDelete, "/api/v1/public/projects/p1/collections/contact/items", fiber.StatusUnauthorized},
-		{fiber.MethodDelete, "/api/v1/public/projects/p1/collections/contact/items/it-1/extra", fiber.StatusUnauthorized},
-		{fiber.MethodDelete, "/api/v1/projects/p1", fiber.StatusUnauthorized},
-		{fiber.MethodPost, "/api/v1/preview/exchange", fiber.StatusOK},
-		{fiber.MethodGet, "/api/v1/preview/p1/project", fiber.StatusOK},
-		{fiber.MethodPost, "/api/v1/preview/p1/project", fiber.StatusUnauthorized},
-		{fiber.MethodGet, "/api/v1/previewFoo", fiber.StatusUnauthorized},
-		{fiber.MethodPost, "/api/v1/projects/p1/preview-ticket", fiber.StatusUnauthorized},
-		{fiber.MethodPost, "/api/v1/projects/public/p1", fiber.StatusUnauthorized},
-		{fiber.MethodPost, "/api/v1/elements/public/p1", fiber.StatusUnauthorized},
-		{fiber.MethodGet, "/api/v1/publicFoo", fiber.StatusUnauthorized},
-		{fiber.MethodGet, "/api/v1/projects/publicFoo", fiber.StatusUnauthorized},
-	}
-	for _, tc := range cases {
-		resp, err := app.Test(httptest.NewRequest(tc.method, tc.path, nil))
-		if err != nil || resp.StatusCode != tc.want {
-			t.Fatalf("%s %s: status=%v want=%d err=%v", tc.method, tc.path, resp, tc.want, err)
+		if err != nil || resp.StatusCode != fiber.StatusUnauthorized {
+			t.Fatalf("%s %s: status=%v want=401 err=%v", tc.method, tc.path, resp, err)
 		}
 	}
 
@@ -219,5 +172,76 @@ func TestAuthenticateMiddleware_PublicRouteTighteningAndGenericJWTError(t *testi
 	raw, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(raw), `"Unauthorized: Invalid token"`) {
 		t.Fatalf("expected generic invalid token message, got %s", string(raw))
+	}
+}
+
+func TestHTTPRouter_PublicRoutesStayPublicAndPrivateBuilderRoutesReturn401(t *testing.T) {
+	secret := "wbk_router_test_token_123456"
+	lookup := &fakeTokenLookup{
+		tokens: map[string]*models.AgentToken{
+			hashAgentSecret(secret): {Id: "tok_r", UserId: "user_r"},
+		},
+	}
+
+	app := fiber.New()
+	api := app.Group("/api/v1")
+	r := httpx.NewRouter(api, NewAuthenticate(lookup), fakeAuthorizer{allow: true})
+	okHandler := func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+
+	// Public module routes
+	r.Public(fiber.MethodPost, "/public/projects/:projectId/app-data/query", okHandler)
+	r.Public(fiber.MethodPost, "/public/projects/:projectId/app-data/tables/:table/rows", okHandler)
+	r.Public(fiber.MethodPatch, "/public/projects/:projectId/app-data/tables/:table/rows/:id", okHandler)
+	r.Public(fiber.MethodDelete, "/public/projects/:projectId/app-data/tables/:table/rows/:id", okHandler)
+	r.Public(fiber.MethodPost, "/public/projects/:projectId/app-data/actions/place-order", okHandler)
+	r.Public(fiber.MethodPost, "/public/projects/:projectId/app-data/webhooks/payos", okHandler)
+
+	// Legacy public router
+	r.PublicFiberRouter().Get("/public/content", okHandler)
+	r.PublicFiberRouter().Post("/preview/exchange", okHandler)
+
+	// Private & project-scoped module routes
+	r.Private(fiber.MethodGet, "/private/me", okHandler)
+	r.Project(fiber.MethodGet, "/projects/:projectid/app-data/schema", "projectid", authz.PermCMSView, okHandler)
+	r.Project(fiber.MethodPut, "/projects/:projectid/app-data/schema", "projectid", authz.PermCMSEdit, okHandler)
+	r.Project(fiber.MethodPut, "/projects/:projectid/app-data/integrations/payos", "projectid", authz.PermCMSEdit, okHandler)
+
+	// Legacy private router adapter
+	r.PrivateFiberRouter().Get("/projects/:projectid", okHandler)
+
+	cases := []struct {
+		method string
+		path   string
+		auth   bool
+		want   int
+	}{
+		{fiber.MethodPost, "/api/v1/public/projects/p1/app-data/query", false, fiber.StatusOK},
+		{fiber.MethodPost, "/api/v1/public/projects/p1/app-data/tables/orders/rows", false, fiber.StatusOK},
+		{fiber.MethodPatch, "/api/v1/public/projects/p1/app-data/tables/orders/rows/r1", false, fiber.StatusOK},
+		{fiber.MethodDelete, "/api/v1/public/projects/p1/app-data/tables/orders/rows/r1", false, fiber.StatusOK},
+		{fiber.MethodPost, "/api/v1/public/projects/p1/app-data/actions/place-order", false, fiber.StatusOK},
+		{fiber.MethodPost, "/api/v1/public/projects/p1/app-data/webhooks/payos", false, fiber.StatusOK},
+		{fiber.MethodGet, "/api/v1/public/content", false, fiber.StatusOK},
+		{fiber.MethodPost, "/api/v1/preview/exchange", false, fiber.StatusOK},
+		{fiber.MethodGet, "/api/v1/private/me", false, fiber.StatusUnauthorized},
+		{fiber.MethodGet, "/api/v1/projects/p1/app-data/schema", false, fiber.StatusUnauthorized},
+		{fiber.MethodPut, "/api/v1/projects/p1/app-data/schema", false, fiber.StatusUnauthorized},
+		{fiber.MethodPut, "/api/v1/projects/p1/app-data/integrations/payos", false, fiber.StatusUnauthorized},
+		{fiber.MethodGet, "/api/v1/projects/p1", false, fiber.StatusUnauthorized},
+		{fiber.MethodGet, "/api/v1/private/me", true, fiber.StatusOK},
+		{fiber.MethodGet, "/api/v1/projects/p1/app-data/schema", true, fiber.StatusOK},
+		{fiber.MethodPut, "/api/v1/projects/p1/app-data/integrations/payos", true, fiber.StatusOK},
+		{fiber.MethodGet, "/api/v1/projects/p1", true, fiber.StatusOK},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != tc.want {
+			t.Fatalf("%s %s (auth=%v): status=%v want=%d err=%v", tc.method, tc.path, tc.auth, resp, tc.want, err)
+		}
 	}
 }

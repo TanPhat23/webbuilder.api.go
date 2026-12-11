@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"log"
-	"my-go-app/internal/appdata"
 	"my-go-app/internal/database"
-	"my-go-app/internal/figma"
-	"my-go-app/internal/handlers"
+	"my-go-app/internal/modules/appdata"
+	"my-go-app/internal/modules/commerce"
+	"my-go-app/internal/modules/payments"
+	"my-go-app/internal/platform/events"
+	"my-go-app/internal/platform/security"
 	"my-go-app/internal/realtime"
 	"my-go-app/internal/routes"
 	"my-go-app/internal/services"
@@ -25,6 +27,7 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"github.com/joho/godotenv"
+	"gorm.io/gorm"
 )
 
 func main() {
@@ -100,7 +103,8 @@ func main() {
 		defer shutdownRealtime()
 	}
 
-	var appData []handlers.AppDataService
+	var appDataSvc *appdata.Service
+	var adminDB *gorm.DB
 	if adminURL := os.Getenv("APP_DATABASE_URL"); adminURL != "" {
 		svc, err := appdata.Open(context.Background(), appdata.ServiceConfig{
 			AdminURL:  adminURL,
@@ -110,13 +114,48 @@ func main() {
 		if err != nil {
 			log.Println("Warning: app database unavailable, app data routes will answer 503:", err)
 		} else {
-			if box, boxErr := figma.NewSecretBoxFromEnv(); boxErr == nil {
-				svc.Sealer = box
-			}
-			appData = append(appData, svc)
+			appDataSvc = svc
+			adminDB = svc.Migrator.DB
 		}
 	}
-	routes.Register(app, repos, storageService, invitationService, redisClient, appData...)
+
+	var sealer security.Sealer
+	if box, boxErr := security.NewSecretBoxFromEnv(); boxErr == nil {
+		sealer = box
+	}
+	bus := events.NewBus()
+
+	var appDataService appdata.DataService
+	var appRunner appdata.Runner
+	if appDataSvc != nil {
+		appDataService = appDataSvc
+		appRunner = appDataSvc
+	}
+	appDataMod := appdata.New(appdata.Deps{
+		Service:  appDataService,
+		Projects: repos.ProjectRepository,
+	})
+	paymentsMod := payments.New(payments.Deps{
+		AdminDB: adminDB,
+		Sealer:  sealer,
+		Bus:     bus,
+	})
+	var linkCreator payments.LinkCreator
+	if paySvc := paymentsMod.Service(); paySvc != nil {
+		if err := paySvc.EnsureTables(context.Background()); err != nil {
+			log.Println("Warning: failed to initialize payment metadata tables:", err)
+		}
+		linkCreator = paySvc
+	}
+	commerceMod := commerce.New(commerce.Deps{
+		AppData:  appRunner,
+		Payments: linkCreator,
+		Projects: repos.ProjectRepository,
+		Bus:      bus,
+	})
+	defer commerceMod.Close()
+
+	routes.Register(app, repos, storageService, invitationService, redisClient, appDataMod, paymentsMod, commerceMod)
 
 	port := os.Getenv("PORT")
 	if port == "" {

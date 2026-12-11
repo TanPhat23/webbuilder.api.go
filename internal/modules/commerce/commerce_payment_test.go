@@ -1,60 +1,157 @@
-package appdata
+package commerce
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"my-go-app/internal/figma"
+	"github.com/gofiber/fiber/v3"
+
+	"my-go-app/internal/modules/appdata"
+	"my-go-app/internal/modules/payments"
+	"my-go-app/internal/platform/events"
+	"my-go-app/internal/platform/security"
+	"my-go-app/pkg/configs"
 )
 
-func loadShopSchema(t *testing.T) Schema {
+const testLoginRole = "api_login"
+
+func loadShopSchema(t *testing.T) appdata.Schema {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/shop-template.json")
+	raw, err := os.ReadFile("../appdata/testdata/shop-template.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var s Schema
+	var s appdata.Schema
 	if err := json.Unmarshal(raw, &s); err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
-func newTestSealer(t *testing.T) Sealer {
+func newTestSealer(t *testing.T) security.Sealer {
 	t.Helper()
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)
 	}
-	box, err := figma.NewSecretBox(key)
+	box, err := security.NewSecretBox(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return box
 }
 
-func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
+func jsonInt64(v any) (int64, error) {
+	switch val := v.(type) {
+	case json.Number:
+		return val.Int64()
+	case float64:
+		if val != float64(int64(val)) {
+			return 0, errors.New("not an integer")
+		}
+		return int64(val), nil
+	case string:
+		return strconv.ParseInt(val, 10, 64)
+	default:
+		return 0, errors.New("not a number")
+	}
+}
+
+type commerceFixture struct {
+	appSvc   *appdata.Service
+	paySvc   *payments.Service
+	commMod  *Module
+	commSvc  *Service
+	project  string
+	sealer   security.Sealer
+	eventBus *events.Bus
+}
+
+func newCommerceFixture(t *testing.T) *commerceFixture {
+	t.Helper()
+	admin := os.Getenv("APPDATA_TEST_DATABASE_URL")
+	pooled := os.Getenv("APPDATA_TEST_POOLED_URL")
+	if admin == "" || pooled == "" {
+		t.Skip("set APPDATA_TEST_DATABASE_URL and APPDATA_TEST_POOLED_URL (see ../appdata/compose.test.yml)")
+	}
 	ctx := context.Background()
-	svc, project := newService(t)
-	if _, err := svc.Apply(ctx, project, loadShopSchema(t), ApplyOptions{}); err != nil {
+	appSvc, err := appdata.Open(ctx, appdata.ServiceConfig{
+		AdminURL:  admin,
+		PooledURL: pooled,
+		LoginRole: testLoginRole,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	admin := Session{UserID: "ada", Roles: []string{"admin"}}
-	p1, err := svc.Insert(ctx, project, admin, "products", map[string]any{
+
+	sealer := newTestSealer(t)
+	bus := events.NewBus()
+	payMod := payments.New(payments.Deps{
+		AdminDB: appSvc.Migrator.DB,
+		Sealer:  sealer,
+		Bus:     bus,
+	})
+	paySvc := payMod.Service()
+	if err := paySvc.EnsureTables(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	commMod := New(Deps{
+		AppData:  appSvc,
+		Payments: paySvc,
+		Bus:      bus,
+	})
+	t.Cleanup(commMod.Close)
+
+	project := fmt.Sprintf("comm-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		name := appdata.SchemaName(project)
+		appSvc.Migrator.DB.Exec(fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, name))
+		appSvc.Migrator.DB.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, name))
+		appSvc.Migrator.DB.Exec(`DELETE FROM appmeta.apps WHERE project_id = ?`, project)
+		appSvc.Migrator.DB.Exec(`DELETE FROM appmeta.migrations WHERE project_id = ?`, project)
+		appSvc.Migrator.DB.Exec(`DELETE FROM appmeta.payment_configs WHERE project_id = ?`, project)
+		appSvc.Migrator.DB.Exec(`DELETE FROM appmeta.order_codes WHERE project_id = ?`, project)
+		appSvc.Migrator.DB.Exec(`DELETE FROM appmeta.payment_events WHERE project_id = ?`, project)
+	})
+
+	return &commerceFixture{
+		appSvc:   appSvc,
+		paySvc:   paySvc,
+		commMod:  commMod,
+		commSvc:  commMod.Service(),
+		project:  project,
+		sealer:   sealer,
+		eventBus: bus,
+	}
+}
+
+func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
+	ctx := context.Background()
+	fx := newCommerceFixture(t)
+	if _, err := fx.appSvc.Apply(ctx, fx.project, loadShopSchema(t), appdata.ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := appdata.Session{UserID: "ada", Roles: []string{"admin"}}
+	p1, err := fx.appSvc.Insert(ctx, fx.project, admin, "products", map[string]any{
 		"name": "Espresso Beans", "slug": "espresso-beans", "price": 250000, "stock": 5,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p2, err := svc.Insert(ctx, project, admin, "products", map[string]any{
+	p2, err := fx.appSvc.Insert(ctx, fx.project, admin, "products", map[string]any{
 		"name": "Ceramic Mug", "slug": "ceramic-mug", "price": 120000, "stock": 2,
 	})
 	if err != nil {
@@ -64,7 +161,7 @@ func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
 	p2ID := p2["id"].(string)
 
 	// Guest checkout (anonymous session) with duplicate product lines merged server-side.
-	res, err := svc.PlaceOrder(ctx, project, Session{}, PlaceOrderInput{
+	res, err := fx.commSvc.PlaceOrder(ctx, fx.project, appdata.Session{}, PlaceOrderInput{
 		CustomerName:    "Guest Buyer",
 		Email:           "guest@example.com",
 		ShippingAddress: "42 Nguyen Hue, HCMC",
@@ -88,7 +185,7 @@ func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
 	}
 
 	// Verify stock decremented atomically: p1 5->2, p2 2->1.
-	prods, err := svc.Query(ctx, project, Session{}, Query{Table: "products", Sort: []Sort{{Column: "slug"}}})
+	prods, err := fx.appSvc.Query(ctx, fx.project, appdata.Session{}, appdata.Query{Table: "products", Sort: []appdata.Sort{{Column: "slug"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +202,7 @@ func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
 	}
 
 	// Ordering more than remaining stock must fail and roll back completely.
-	_, err = svc.PlaceOrder(ctx, project, Session{UserID: "alice"}, PlaceOrderInput{
+	_, err = fx.commSvc.PlaceOrder(ctx, fx.project, appdata.Session{UserID: "alice"}, PlaceOrderInput{
 		CustomerName:    "Alice",
 		Email:           "alice@example.com",
 		ShippingAddress: "1 Main St",
@@ -119,7 +216,10 @@ func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
 	}
 
 	// Confirm p1 stock was NOT decremented by the failed transaction.
-	prodsAfter, _ := svc.Query(ctx, project, Session{}, Query{Table: "products", Where: &Filter{Column: "slug", Op: OpEq, Value: "espresso-beans"}})
+	prodsAfter, _ := fx.appSvc.Query(ctx, fx.project, appdata.Session{}, appdata.Query{
+		Table: "products",
+		Where: &appdata.Filter{Column: "slug", Op: appdata.OpEq, Value: "espresso-beans"},
+	})
 	if v, err := jsonInt64(prodsAfter.Rows[0]["stock"]); err != nil || v != 2 {
 		t.Fatalf("p1 stock should still be 2 after rollback, got %v", prodsAfter.Rows[0]["stock"])
 	}
@@ -127,12 +227,12 @@ func TestPlaceOrderServerPricingStockAndGuestCheckout(t *testing.T) {
 
 func TestPlaceOrderConcurrentStockLockPreventsOversell(t *testing.T) {
 	ctx := context.Background()
-	svc, project := newService(t)
-	if _, err := svc.Apply(ctx, project, loadShopSchema(t), ApplyOptions{}); err != nil {
+	fx := newCommerceFixture(t)
+	if _, err := fx.appSvc.Apply(ctx, fx.project, loadShopSchema(t), appdata.ApplyOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	admin := Session{UserID: "ada", Roles: []string{"admin"}}
-	p, err := svc.Insert(ctx, project, admin, "products", map[string]any{
+	admin := appdata.Session{UserID: "ada", Roles: []string{"admin"}}
+	p, err := fx.appSvc.Insert(ctx, fx.project, admin, "products", map[string]any{
 		"name": "Limited Sneaker", "slug": "limited-sneaker", "price": 1000000, "stock": 3,
 	})
 	if err != nil {
@@ -146,7 +246,7 @@ func TestPlaceOrderConcurrentStockLockPreventsOversell(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.PlaceOrder(ctx, project, Session{UserID: "buyer"}, PlaceOrderInput{
+			_, err := fx.commSvc.PlaceOrder(ctx, fx.project, appdata.Session{UserID: "buyer"}, PlaceOrderInput{
 				CustomerName:    "Buyer",
 				Email:           "buyer@example.com",
 				ShippingAddress: "123 St",
@@ -166,7 +266,10 @@ func TestPlaceOrderConcurrentStockLockPreventsOversell(t *testing.T) {
 	if okCount.Load() != 3 || stockErrCount.Load() != 3 {
 		t.Fatalf("expected 3 successes and 3 insufficient-stock errors, got ok=%d stockErr=%d", okCount.Load(), stockErrCount.Load())
 	}
-	prods, _ := svc.Query(ctx, project, Session{}, Query{Table: "products", Where: &Filter{Column: "id", Op: OpEq, Value: pid}})
+	prods, _ := fx.appSvc.Query(ctx, fx.project, appdata.Session{}, appdata.Query{
+		Table: "products",
+		Where: &appdata.Filter{Column: "id", Op: appdata.OpEq, Value: pid},
+	})
 	if v, err := jsonInt64(prods.Rows[0]["stock"]); err != nil || v != 0 {
 		t.Fatalf("expected final stock=0, got %v", prods.Rows[0]["stock"])
 	}
@@ -174,9 +277,8 @@ func TestPlaceOrderConcurrentStockLockPreventsOversell(t *testing.T) {
 
 func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 	ctx := context.Background()
-	svc, project := newService(t)
-	svc.Sealer = newTestSealer(t)
-	if _, err := svc.Apply(ctx, project, loadShopSchema(t), ApplyOptions{}); err != nil {
+	fx := newCommerceFixture(t)
+	if _, err := fx.appSvc.Apply(ctx, fx.project, loadShopSchema(t), appdata.ApplyOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -209,7 +311,7 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		expectedSig := SignPayOSRequest(checksumKey, CreatePaymentLinkRequest{
+		expectedSig := payments.SignPayOSRequest(checksumKey, payments.CreatePaymentLinkRequest{
 			OrderCode:   req.OrderCode,
 			Amount:      req.Amount,
 			Description: req.Description,
@@ -232,11 +334,11 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	svc.PayOSBaseURL = srv.URL
-	svc.HTTPClient = srv.Client()
+	fx.paySvc.PayOSBaseURL = srv.URL
+	fx.paySvc.HTTPClient = srv.Client()
 
 	// Save encrypted payOS config and verify status never leaks secrets.
-	status, err := svc.SavePayOSConfig(ctx, project, PayOSConfig{
+	status, err := fx.paySvc.SavePayOSConfig(ctx, fx.project, payments.PayOSConfig{
 		ClientID:    clientID,
 		APIKey:      apiKey,
 		ChecksumKey: checksumKey,
@@ -248,8 +350,8 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 		t.Fatalf("unexpected payOS status: %+v", status)
 	}
 
-	admin := Session{UserID: "ada", Roles: []string{"admin"}}
-	p, err := svc.Insert(ctx, project, admin, "products", map[string]any{
+	admin := appdata.Session{UserID: "ada", Roles: []string{"admin"}}
+	p, err := fx.appSvc.Insert(ctx, fx.project, admin, "products", map[string]any{
 		"name": "Matcha Tin", "slug": "matcha-tin", "price": 180000, "stock": 10,
 	})
 	if err != nil {
@@ -257,7 +359,7 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 	}
 
 	// Place order with payOS checkout link.
-	placed, err := svc.PlaceOrder(ctx, project, Session{UserID: "alice"}, PlaceOrderInput{
+	placed, err := fx.commSvc.PlaceOrder(ctx, fx.project, appdata.Session{UserID: "alice"}, PlaceOrderInput{
 		CustomerName:    "Alice",
 		Email:           "alice@example.com",
 		ShippingAddress: "12 Le Loi",
@@ -287,7 +389,7 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 			"reference":   "FT261211001",
 			"virtualAcct": nil,
 		}
-		sig := SignPayOSWebhookData(sigKey, data)
+		sig := payments.SignPayOSWebhookData(sigKey, data)
 		raw, _ := json.Marshal(map[string]any{
 			"code":      "00",
 			"desc":      "success",
@@ -299,17 +401,17 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 	}
 
 	// Tampered signature must be rejected.
-	if _, err := svc.HandlePayOSWebhook(ctx, project, makeWebhook(360000, "wrong-key")); !errors.Is(err, ErrInvalidWebhook) {
+	if _, err := fx.paySvc.HandlePayOSWebhook(ctx, fx.project, makeWebhook(360000, "wrong-key")); !errors.Is(err, payments.ErrInvalidWebhook) {
 		t.Fatalf("expected ErrInvalidWebhook for wrong signature, got %v", err)
 	}
 
 	// Underpaid amount must be rejected.
-	if _, err := svc.HandlePayOSWebhook(ctx, project, makeWebhook(1000, checksumKey)); !errors.Is(err, ErrInvalidWebhook) {
+	if _, err := fx.paySvc.HandlePayOSWebhook(ctx, fx.project, makeWebhook(1000, checksumKey)); !errors.Is(err, payments.ErrInvalidWebhook) {
 		t.Fatalf("expected ErrInvalidWebhook for amount mismatch, got %v", err)
 	}
 
-	// Valid webhook marks the order paid.
-	whRes, err := svc.HandlePayOSWebhook(ctx, project, makeWebhook(360000, checksumKey))
+	// Valid webhook publishes PaymentSucceeded and commerce settlement marks the order paid.
+	whRes, err := fx.paySvc.HandlePayOSWebhook(ctx, fx.project, makeWebhook(360000, checksumKey))
 	if err != nil {
 		t.Fatalf("valid webhook failed: %v", err)
 	}
@@ -318,23 +420,64 @@ func TestPayOSCheckoutAndIdempotentWebhook(t *testing.T) {
 	}
 
 	// Verify order status is now 'paid'.
-	orders, err := svc.Query(ctx, project, Session{UserID: "alice"}, Query{Table: "orders"})
+	orders, err := fx.appSvc.Query(ctx, fx.project, appdata.Session{UserID: "alice"}, appdata.Query{Table: "orders"})
 	if err != nil || len(orders.Rows) != 1 || orders.Rows[0]["status"] != "paid" {
 		t.Fatalf("expected order status=paid, got %+v err=%v", orders.Rows, err)
 	}
 
 	// Duplicate webhook is acknowledged idempotently.
-	dupRes, err := svc.HandlePayOSWebhook(ctx, project, makeWebhook(360000, checksumKey))
+	dupRes, err := fx.paySvc.HandlePayOSWebhook(ctx, fx.project, makeWebhook(360000, checksumKey))
 	if err != nil || !dupRes.Duplicate || !dupRes.Paid {
 		t.Fatalf("expected idempotent duplicate ack, got %+v err=%v", dupRes, err)
 	}
 
 	// Delete config and verify GetPayOSStatus reports unconfigured.
-	if err := svc.DeletePayOSConfig(ctx, project); err != nil {
+	if err := fx.paySvc.DeletePayOSConfig(ctx, fx.project); err != nil {
 		t.Fatal(err)
 	}
-	after, err := svc.GetPayOSStatus(ctx, project)
+	after, err := fx.paySvc.GetPayOSStatus(ctx, fx.project)
 	if err != nil || after.Configured {
 		t.Fatalf("expected Configured=false after delete, got %+v err=%v", after, err)
+	}
+}
+
+type fakeOrderSvc struct {
+	err error
+}
+
+func (f *fakeOrderSvc) PlaceOrder(context.Context, string, appdata.Session, PlaceOrderInput) (PlaceOrderResult, error) {
+	return PlaceOrderResult{Order: appdata.Row{"id": "ord-1", "status": "pending", "total": 100000}}, f.err
+}
+
+func TestCommerceHTTPErrorsAnd503(t *testing.T) {
+	appOff := fiber.New(configs.Fiber())
+	hOff := NewHandler(nil, nil)
+	appOff.Post("/public/projects/:projectId/app-data/actions/place-order", hOff.PlaceOrder)
+	res, err := appOff.Test(httptest.NewRequest(fiber.MethodPost, "/public/projects/p1/app-data/actions/place-order", strings.NewReader(`{}`)))
+	if err != nil || res.StatusCode != fiber.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when nil, got %v err=%v", res, err)
+	}
+
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"stock":          {&StockError{ProductID: "p1", ProductName: "Shoe", Available: 1, Requested: 3}, fiber.StatusConflict},
+		"invalid action": {ErrInvalidAction, fiber.StatusBadRequest},
+		"not configured": {payments.ErrPaymentNotConfigured, fiber.StatusBadRequest},
+		"no sealer":      {payments.ErrEncryptionUnavailable, fiber.StatusServiceUnavailable},
+		"upstream":       {payments.ErrPaymentProvider, fiber.StatusBadGateway},
+		"missing prod":   {ErrProductNotFound, fiber.StatusNotFound},
+		"internal":       {errors.New("secret-db-err"), fiber.StatusInternalServerError},
+	} {
+		app := fiber.New(configs.Fiber())
+		h := NewHandler(&fakeOrderSvc{err: tc.err}, nil)
+		app.Post("/public/projects/:projectId/app-data/actions/place-order", h.PlaceOrder)
+		req := httptest.NewRequest(fiber.MethodPost, "/public/projects/p1/app-data/actions/place-order", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := app.Test(req)
+		if err != nil || r.StatusCode != tc.want {
+			t.Errorf("%s: got %v, want %d (err=%v)", name, r, tc.want, err)
+		}
 	}
 }

@@ -1,34 +1,32 @@
-package appdata
+package commerce
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	"my-go-app/internal/modules/appdata"
+	"my-go-app/internal/modules/payments"
 )
 
 const (
-	maxOrderItems       = 50
-	maxOrderItemQty     = 1000
-	maxPayOSOrderCode   = int64(9007199254740991) // JS Number.MAX_SAFE_INTEGER
-	maxPayOSDescription = 25
+	maxOrderItems   = 50
+	maxOrderItemQty = 1000
 )
 
 var (
 	// ErrInvalidAction means the action request is malformed or the app's schema lacks the required tables/columns.
-	ErrInvalidAction = errors.New("appdata: invalid action request")
+	ErrInvalidAction = errors.New("commerce: invalid action request")
 	// ErrProductNotFound means one or more requested products do not exist.
-	ErrProductNotFound = errors.New("appdata: product not found")
+	ErrProductNotFound = errors.New("commerce: product not found")
 	// ErrInsufficientStock means a product does not have enough stock for the requested quantity.
-	ErrInsufficientStock = errors.New("appdata: insufficient stock")
+	ErrInsufficientStock = errors.New("commerce: insufficient stock")
 )
 
 // StockError carries details about the product that ran out of stock.
@@ -64,19 +62,25 @@ type PlaceOrderInput struct {
 	CancelURL       string           `json:"cancel_url,omitempty"`
 }
 
-// PaymentLinkInfo is returned alongside an order when a payment provider link was generated.
-type PaymentLinkInfo struct {
-	Provider    string `json:"provider"`
-	OrderCode   int64  `json:"orderCode"`
-	CheckoutURL string `json:"checkoutUrl"`
-	QRCode      string `json:"qrCode,omitempty"`
-}
-
 // PlaceOrderResult is the outcome of a PlaceOrder server action.
 type PlaceOrderResult struct {
-	Order   Row              `json:"order"`
-	Items   []Row            `json:"items"`
-	Payment *PaymentLinkInfo `json:"payment,omitempty"`
+	Order   appdata.Row               `json:"order"`
+	Items   []appdata.Row             `json:"items"`
+	Payment *payments.PaymentLinkInfo `json:"payment,omitempty"`
+}
+
+// Service implements transactional commerce actions over appdata and payments.
+type Service struct {
+	AppData  appdata.Runner
+	Payments payments.LinkCreator
+}
+
+// NewService constructs a commerce Service.
+func NewService(appData appdata.Runner, paymentLinks payments.LinkCreator) *Service {
+	return &Service{
+		AppData:  appData,
+		Payments: paymentLinks,
+	}
 }
 
 type lockedProduct struct {
@@ -111,10 +115,10 @@ func validatePlaceOrderInput(in PlaceOrderInput) (PlaceOrderInput, map[string]in
 	if len(in.Items) > maxOrderItems {
 		return in, nil, nil, fmt.Errorf("%w: at most %d items per order", ErrInvalidAction, maxOrderItems)
 	}
-	if in.PaymentProvider != "" && in.PaymentProvider != "payos" {
+	if in.PaymentProvider != "" && in.PaymentProvider != payments.ProviderPayOS {
 		return in, nil, nil, fmt.Errorf("%w: unsupported payment_provider %q", ErrInvalidAction, in.PaymentProvider)
 	}
-	if in.PaymentProvider == "payos" && (in.ReturnURL == "" || in.CancelURL == "") {
+	if in.PaymentProvider == payments.ProviderPayOS && (in.ReturnURL == "" || in.CancelURL == "") {
 		return in, nil, nil, fmt.Errorf("%w: return_url and cancel_url are required for payos", ErrInvalidAction)
 	}
 
@@ -142,43 +146,36 @@ func validatePlaceOrderInput(in PlaceOrderInput) (PlaceOrderInput, map[string]in
 	return in, qtyByProduct, ids, nil
 }
 
-func requireShopTables(s Schema) (hasStock, hasPhone, hasNote bool, err error) {
-	products, err := s.tableByName("products")
+func requireShopTables(s appdata.Schema) (hasStock, hasPhone, hasNote bool, err error) {
+	products, err := s.TableByName("products")
 	if err != nil {
 		return false, false, false, fmt.Errorf("%w: this app does not have a products table", ErrInvalidAction)
 	}
-	if _, err := products.resolve("name"); err != nil {
-		return false, false, false, fmt.Errorf("%w: products table requires a name column", ErrInvalidAction)
+	for _, col := range []string{"name", "price"} {
+		if !products.HasColumn(col) {
+			return false, false, false, fmt.Errorf("%w: products table requires a %s column", ErrInvalidAction, col)
+		}
 	}
-	if _, err := products.resolve("price"); err != nil {
-		return false, false, false, fmt.Errorf("%w: products table requires a price column", ErrInvalidAction)
-	}
-	if _, err := products.resolve("stock"); err == nil {
-		hasStock = true
-	}
+	hasStock = products.HasColumn("stock")
 
-	orders, err := s.tableByName("orders")
+	orders, err := s.TableByName("orders")
 	if err != nil {
 		return false, false, false, fmt.Errorf("%w: this app does not have an orders table", ErrInvalidAction)
 	}
 	for _, col := range []string{"customer_name", "email", "shipping_address", "total", "status"} {
-		if _, err := orders.resolve(col); err != nil {
+		if !orders.HasColumn(col) {
 			return false, false, false, fmt.Errorf("%w: orders table requires a %s column", ErrInvalidAction, col)
 		}
 	}
-	if _, err := orders.resolve("phone"); err == nil {
-		hasPhone = true
-	}
-	if _, err := orders.resolve("note"); err == nil {
-		hasNote = true
-	}
+	hasPhone = orders.HasColumn("phone")
+	hasNote = orders.HasColumn("note")
 
-	orderItems, err := s.tableByName("order_items")
+	orderItems, err := s.TableByName("order_items")
 	if err != nil {
 		return false, false, false, fmt.Errorf("%w: this app does not have an order_items table", ErrInvalidAction)
 	}
 	for _, col := range []string{"order_id", "product_id", "product_name", "unit_price", "quantity"} {
-		if _, err := orderItems.resolve(col); err != nil {
+		if !orderItems.HasColumn(col) {
 			return false, false, false, fmt.Errorf("%w: order_items table requires a %s column", ErrInvalidAction, col)
 		}
 	}
@@ -188,12 +185,15 @@ func requireShopTables(s Schema) (hasStock, hasPhone, hasNote bool, err error) {
 // PlaceOrder atomically validates products, locks & decrements stock, computes authoritative prices
 // from the database, inserts the order and its line items, and optionally generates a payment link.
 // Both signed-in customers and guests can place orders; owner_id is set to sess.UserID.
-func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session, input PlaceOrderInput) (PlaceOrderResult, error) {
+func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess appdata.Session, input PlaceOrderInput) (PlaceOrderResult, error) {
+	if s == nil || s.AppData == nil {
+		return PlaceOrderResult{}, errors.New("commerce: appdata runner is not configured")
+	}
 	in, qtyByProduct, productIDs, err := validatePlaceOrderInput(input)
 	if err != nil {
 		return PlaceOrderResult{}, err
 	}
-	st, err := s.Stored(ctx, projectID)
+	st, err := s.AppData.Stored(ctx, projectID)
 	if err != nil {
 		return PlaceOrderResult{}, err
 	}
@@ -203,24 +203,24 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session
 	}
 
 	// If payOS is requested, verify credentials exist before mutating stock/orders.
-	var payosCfg *PayOSConfig
-	if in.PaymentProvider == "payos" {
-		cfg, err := s.loadPayOSConfig(ctx, projectID)
-		if err != nil {
+	if in.PaymentProvider == payments.ProviderPayOS {
+		if s.Payments == nil {
+			return PlaceOrderResult{}, payments.ErrPaymentNotConfigured
+		}
+		if err := s.Payments.EnsureConfigured(ctx, projectID, payments.ProviderPayOS); err != nil {
 			return PlaceOrderResult{}, err
 		}
-		payosCfg = &cfg
 	}
 
-	schemaName := SchemaName(projectID)
+	schemaName := appdata.SchemaName(projectID)
 	// Trusted server action runs under the app's own isolated role with IsBuilder=true so it can
 	// lock products, decrement stock, and allow guest checkout while keeping tenant isolation.
-	actionSess := Session{UserID: sess.UserID, Roles: sess.Roles, IsBuilder: true}
+	actionSess := appdata.Session{UserID: sess.UserID, Roles: sess.Roles, IsBuilder: true}
 
 	var result PlaceOrderResult
 	var computedTotal int64
 
-	err = WithApp(ctx, s.Pooled, projectID, actionSess, DefaultVisitorLimits, func(tx *gorm.DB) error {
+	err = s.AppData.WithAppTx(ctx, projectID, actionSess, func(tx *gorm.DB) error {
 		placeholders := make([]string, len(productIDs))
 		args := make([]any, len(productIDs))
 		for i, id := range productIDs {
@@ -235,7 +235,7 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session
 		selectSQL := fmt.Sprintf(
 			`SELECT "id"::text, "name"::text, "price"::bigint, %s FROM %s WHERE "id" IN (%s) ORDER BY "id" FOR UPDATE`,
 			stockExpr,
-			qualified(schemaName, "products"),
+			appdata.Qualified(schemaName, "products"),
 			strings.Join(placeholders, ", "),
 		)
 
@@ -290,7 +290,7 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session
 		if hasStock {
 			updateStockSQL := fmt.Sprintf(
 				`UPDATE %s SET "stock" = "stock" - ?, "updated_at" = now() WHERE "id" = ?`,
-				qualified(schemaName, "products"),
+				appdata.Qualified(schemaName, "products"),
 			)
 			for _, pid := range productIDs {
 				if err := tx.Exec(updateStockSQL, qtyByProduct[pid], pid).Error; err != nil {
@@ -312,24 +312,24 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session
 		if hasNote && in.Note != "" {
 			orderValues["note"] = in.Note
 		}
-		orderQ, err := CompileInsert(schemaName, st.Schema, "orders", orderValues, sess.UserID)
+		orderQ, err := appdata.CompileInsert(schemaName, st.Schema, "orders", orderValues, sess.UserID)
 		if err != nil {
 			return err
 		}
-		orderRows, err := RunMutation(tx, orderQ)
+		orderRows, err := appdata.RunMutation(tx, orderQ)
 		if err != nil {
 			return err
 		}
 		if len(orderRows) != 1 {
-			return ErrNotPermitted
+			return appdata.ErrNotPermitted
 		}
 		orderRow := orderRows[0]
 		orderID, _ := orderRow["id"].(string)
 
-		itemRows := make([]Row, 0, len(productIDs))
+		itemRows := make([]appdata.Row, 0, len(productIDs))
 		for _, pid := range productIDs {
 			p := found[pid]
-			lineQ, err := CompileInsert(schemaName, st.Schema, "order_items", map[string]any{
+			lineQ, err := appdata.CompileInsert(schemaName, st.Schema, "order_items", map[string]any{
 				"order_id":     orderID,
 				"product_id":   p.ID,
 				"product_name": p.Name,
@@ -339,12 +339,12 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session
 			if err != nil {
 				return err
 			}
-			saved, err := RunMutation(tx, lineQ)
+			saved, err := appdata.RunMutation(tx, lineQ)
 			if err != nil {
 				return err
 			}
 			if len(saved) != 1 {
-				return ErrNotPermitted
+				return appdata.ErrNotPermitted
 			}
 			itemRows = append(itemRows, saved[0])
 		}
@@ -353,62 +353,24 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess Session
 		return nil
 	})
 	if err != nil {
-		return PlaceOrderResult{}, classify(err)
+		return PlaceOrderResult{}, err
 	}
 
-	if payosCfg != nil && computedTotal > 0 {
+	if in.PaymentProvider == payments.ProviderPayOS && computedTotal > 0 {
 		orderID, _ := result.Order["id"].(string)
-		orderCode, err := generateOrderCode()
-		if err != nil {
-			return result, err
-		}
-		if err := s.recordOrderCode(ctx, projectID, orderCode, orderID, computedTotal, "payos"); err != nil {
-			return result, err
-		}
-		provider := s.newPayOSProvider(*payosCfg)
-		desc := fmt.Sprintf("Order %s", shortOrderRef(orderID))
-		if len(desc) > maxPayOSDescription {
-			desc = desc[:maxPayOSDescription]
-		}
-		link, err := provider.CreatePaymentLink(ctx, CreatePaymentLinkRequest{
-			OrderCode:   orderCode,
-			Amount:      computedTotal,
-			Description: desc,
-			ReturnURL:   in.ReturnURL,
-			CancelURL:   in.CancelURL,
+		link, err := s.Payments.CreateOrderPaymentLink(ctx, payments.CreateOrderPaymentRequest{
+			ProjectID: projectID,
+			OrderID:   orderID,
+			Amount:    computedTotal,
+			Provider:  payments.ProviderPayOS,
+			ReturnURL: in.ReturnURL,
+			CancelURL: in.CancelURL,
 		})
 		if err != nil {
 			return result, err
 		}
-		result.Payment = &PaymentLinkInfo{
-			Provider:    provider.Name(),
-			OrderCode:   link.OrderCode,
-			CheckoutURL: link.CheckoutURL,
-			QRCode:      link.QRCode,
-		}
+		result.Payment = &link
 	}
 
 	return result, nil
-}
-
-func shortOrderRef(orderID string) string {
-	cleaned := strings.ReplaceAll(orderID, "-", "")
-	if len(cleaned) > 8 {
-		return strings.ToUpper(cleaned[:8])
-	}
-	return strings.ToUpper(cleaned)
-}
-
-func generateOrderCode() (int64, error) {
-	// Millisecond timestamp (13 digits) * 100 + 2 random digits -> 15 digits, well within JS MAX_SAFE_INTEGER (16 digits).
-	var b [2]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return 0, err
-	}
-	suffix := int64(binary.BigEndian.Uint16(b[:]) % 100)
-	code := time.Now().UnixMilli()*100 + suffix
-	if code <= 0 || code > maxPayOSOrderCode {
-		code = (code % (maxPayOSOrderCode - 1)) + 1
-	}
-	return code, nil
 }
