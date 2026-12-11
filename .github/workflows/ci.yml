@@ -22,8 +22,15 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
+      # Postgres 17 behind PgBouncer in transaction mode, for the appdata isolation tests.
+      - name: Start the appdata test database
+        run: docker compose -f internal/appdata/compose.test.yml up -d --wait
       # One package at a time, as the project runs them locally.
-      - run: go test ./... -p 1 -count=1
+      - name: Test
+        env:
+          APPDATA_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:55433/appdata?sslmode=disable
+          APPDATA_TEST_POOLED_URL: postgres://api_login:test@127.0.0.1:56433/appdata?sslmode=disable&default_query_exec_mode=simple_protocol
+        run: go test ./... -p 1 -count=1
 
   migrations:
     if: github.event_name == 'pull_request'

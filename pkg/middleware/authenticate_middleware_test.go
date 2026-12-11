@@ -129,6 +129,51 @@ func TestAuthenticateMiddleware_TestBypassAndProdGuard(t *testing.T) {
 	}
 }
 
+// The visitor routes of the app data layer carry their own identity (a signed site assertion or a
+// site token) and are open to the middleware; the builder routes under /projects/ are not.
+func TestAuthenticateMiddleware_AppDataVisitorRoutesArePublicAndBuilderRoutesAreNot(t *testing.T) {
+	app := fiber.New()
+	app.Use(NewAuthenticate(nil))
+	app.All("/*", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+
+	base := "/api/v1/public/projects/p1/app-data"
+	cases := []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{fiber.MethodPost, base + "/query", fiber.StatusOK},
+		{fiber.MethodPost, base + "/tables/orders/rows", fiber.StatusOK},
+		{fiber.MethodPatch, base + "/tables/orders/rows/r1", fiber.StatusOK},
+		{fiber.MethodDelete, base + "/tables/orders/rows/r1", fiber.StatusOK},
+		{fiber.MethodPost, base + "/actions/place-order", fiber.StatusOK},
+		{fiber.MethodPost, base + "/webhooks/payos", fiber.StatusOK},
+		{fiber.MethodPost, base + "/actions/unknown", fiber.StatusUnauthorized},
+		{fiber.MethodPost, base + "/webhooks/unknown", fiber.StatusUnauthorized},
+		{fiber.MethodPut, "/api/v1/projects/p1/app-data/integrations/payos", fiber.StatusUnauthorized},
+		// Shapes that are not one of those routes stay closed.
+		{fiber.MethodGet, base + "/query", fiber.StatusOK}, // GET under /public/ was already open
+		{fiber.MethodPut, base + "/query", fiber.StatusUnauthorized},
+		{fiber.MethodPost, base + "/query/extra", fiber.StatusUnauthorized},
+		{fiber.MethodPost, base + "/tables/orders", fiber.StatusUnauthorized},
+		{fiber.MethodPost, base + "/tables//rows", fiber.StatusUnauthorized},
+		{fiber.MethodPatch, base + "/tables/orders/rows", fiber.StatusUnauthorized},
+		{fiber.MethodDelete, base + "/tables/orders/rows/r1/extra", fiber.StatusUnauthorized},
+		{fiber.MethodPost, "/api/v1/public/projects//app-data/query", fiber.StatusUnauthorized},
+		{fiber.MethodPost, "/api/v1/public/projects/p1/app-datax/query", fiber.StatusUnauthorized},
+		// The builder routes always need a signed-in user.
+		{fiber.MethodPost, "/api/v1/projects/p1/app-data/query", fiber.StatusUnauthorized},
+		{fiber.MethodPut, "/api/v1/projects/p1/app-data/schema", fiber.StatusUnauthorized},
+		{fiber.MethodGet, "/api/v1/projects/p1/app-data/schema", fiber.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		resp, err := app.Test(httptest.NewRequest(tc.method, tc.path, nil))
+		if err != nil || resp.StatusCode != tc.want {
+			t.Fatalf("%s %s: status=%v want=%d err=%v", tc.method, tc.path, resp, tc.want, err)
+		}
+	}
+}
+
 func TestAuthenticateMiddleware_PublicRouteTighteningAndGenericJWTError(t *testing.T) {
 	app := fiber.New()
 	app.Use(NewAuthenticate(nil))

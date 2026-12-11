@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"encoding/json"
+	"my-go-app/internal/handlers"
 
 	"my-go-app/internal/repositories"
 	"my-go-app/internal/services"
@@ -30,7 +31,7 @@ func publishAccessChange(rdb *redis.Client) func(projectID, userID string) {
 	}
 }
 
-func Register(app *fiber.App, repos *repositories.Repositories, storage services.ObjectStorage, invitationService *services.InvitationService, redisClient *redis.Client) {
+func Register(app *fiber.App, repos *repositories.Repositories, storage services.ObjectStorage, invitationService *services.InvitationService, redisClient *redis.Client, appData ...handlers.AppDataService) {
 	publicGroup := app.Group("/api/v1")
 	privateGroup := app.Group("/api/v1", middleware.NewAuthenticate(repos.AgentTokenRepository))
 
@@ -65,4 +66,11 @@ func Register(app *fiber.App, repos *repositories.Repositories, storage services
 	RegisterUsers(privateGroup, repos)
 	RegisterWorkflows(privateGroup, repos)
 	RegisterNotifications(privateGroup, repos)
+
+	// The app database is optional. Without it the routes answer 503 instead of 404.
+	var appDataService handlers.AppDataService
+	if len(appData) > 0 {
+		appDataService = appData[0]
+	}
+	RegisterAppData(publicGroup, privateGroup, repos, appDataService)
 }

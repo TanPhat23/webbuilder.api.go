@@ -6,11 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 
-	"my-go-app/internal/models"
 	"my-go-app/internal/repositories"
 	"my-go-app/internal/services"
 	"my-go-app/internal/siteauth"
@@ -35,29 +33,8 @@ func (h *PublicCollectionHandler) WithProjectRepo(projectRepo repositories.Proje
 }
 
 func (h *PublicCollectionHandler) resolveSiteVisitor(c fiber.Ctx, projectID string) *siteauth.SiteVisitor {
-	if assertion := strings.TrimSpace(c.Get(siteauth.HeaderSiteUserAssertion)); assertion != "" {
-		if secret := siteauth.ResolveInternalSecret(); secret != "" {
-			if visitor, ok := siteauth.VerifyAssertion(assertion, projectID, secret, time.Now()); ok {
-				return visitor
-			}
-		}
-		return nil
-	}
-	if token := strings.TrimSpace(c.Get(siteauth.HeaderSiteAuthToken)); token != "" && h.projectRepo != nil {
-		proj, err := h.projectRepo.GetPublicByID(c.RequestCtx(), projectID)
-		if err != nil || proj == nil || proj.AuthConfig == nil {
-			return nil
-		}
-		var cfg models.ProjectAuthConfig
-		if err := json.Unmarshal(*proj.AuthConfig, &cfg); err != nil {
-			return nil
-		}
-		visitor, err := siteauth.VerifySupabaseToken(c.RequestCtx(), &cfg, token, projectID, h.httpClient)
-		if err == nil {
-			return visitor
-		}
-	}
-	return nil
+	visitor, _ := siteVisitorResolver{projectRepo: h.projectRepo, httpClient: h.httpClient}.resolve(c, projectID)
+	return visitor
 }
 
 func respondPublicCollectionError(
