@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -110,10 +112,16 @@ type Project struct {
 	Styles          *json.RawMessage `gorm:"column:Styles;type:jsonb" json:"styles,omitempty"`
 	Header          *json.RawMessage `gorm:"column:Header;type:jsonb" json:"header,omitempty"`
 	AuthConfig      *json.RawMessage `gorm:"column:AuthConfig;type:jsonb" json:"authConfig,omitempty"`
-	Description     *string          `gorm:"column:Description;type:text" json:"description,omitempty"`
-	Subdomain       *string          `gorm:"column:Subdomain;type:varchar(255)" json:"subdomain,omitempty"`
+	Description          *string    `gorm:"column:Description;type:text" json:"description,omitempty"`
+	Subdomain            *string    `gorm:"column:Subdomain;type:varchar(255)" json:"subdomain,omitempty"`
+	ActiveSnapshotId     *string    `gorm:"column:ActiveSnapshotId;type:varchar(255)" json:"activeSnapshotId,omitempty"`
+	PublishedAt          *time.Time `gorm:"column:PublishedAt" json:"publishedAt,omitempty"`
+	CustomDomain         *string    `gorm:"column:CustomDomain;type:varchar(255)" json:"customDomain,omitempty"`
+	CustomDomainVerified bool       `gorm:"column:CustomDomainVerified;not null;default:false" json:"customDomainVerified"`
+	CustomDomainToken    *string    `gorm:"column:CustomDomainToken;type:varchar(255)" json:"customDomainToken,omitempty"`
 
-	Published bool `gorm:"column:Published;not null;default:false" json:"published"`
+	Published             bool `gorm:"column:Published;not null;default:false" json:"published"`
+	HasUnpublishedChanges bool `gorm:"-" json:"hasUnpublishedChanges"`
 
 	*AuditFields
 
@@ -139,6 +147,48 @@ func NormalizeSubdomain(raw string) (string, bool, error) {
 		return "", false, errors.New("this subdomain is reserved")
 	}
 	return cleaned, true, nil
+}
+
+var validCustomDomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// NormalizeCustomDomain validates and normalizes a custom domain hostname.
+// Empty input returns ("", false, nil) so callers can clear an existing custom domain.
+func NormalizeCustomDomain(raw string) (string, bool, error) {
+	cleaned := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	cleaned = strings.TrimPrefix(cleaned, "https://")
+	cleaned = strings.TrimPrefix(cleaned, "http://")
+	if idx := strings.IndexByte(cleaned, '/'); idx >= 0 {
+		cleaned = cleaned[:idx]
+	}
+	if cleaned == "" {
+		return "", false, nil
+	}
+	if len(cleaned) > 253 || net.ParseIP(cleaned) != nil {
+		return "", false, errors.New("custom domain must be a valid hostname, not an IP address")
+	}
+	if cleaned == "localhost" || strings.HasSuffix(cleaned, ".localhost") || strings.HasSuffix(cleaned, ".local") || strings.HasSuffix(cleaned, ".internal") {
+		return "", false, errors.New("this domain is not allowed")
+	}
+	if !validCustomDomainRe.MatchString(cleaned) {
+		return "", false, errors.New("custom domain must be a valid domain name (e.g. shop.example.com)")
+	}
+	return cleaned, true, nil
+}
+
+// ComputeHasUnpublishedChanges sets HasUnpublishedChanges when a published project
+// has edits newer than PublishedAt.
+func (p *Project) ComputeHasUnpublishedChanges() {
+	if p == nil || !p.Published {
+		if p != nil {
+			p.HasUnpublishedChanges = false
+		}
+		return
+	}
+	if p.PublishedAt == nil || p.AuditFields == nil {
+		p.HasUnpublishedChanges = true
+		return
+	}
+	p.HasUnpublishedChanges = p.AuditFields.UpdatedAt.After(*p.PublishedAt)
 }
 
 func validateSafeRelativePath(raw, fallback string) (string, error) {

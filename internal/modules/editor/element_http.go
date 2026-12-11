@@ -2,6 +2,7 @@ package editor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -116,6 +117,22 @@ func (h *ElementHandler) ListPublic(c fiber.Ctx) error {
 		return utils.RespondError(c, err, "", "Failed to verify page visibility")
 	}
 
+	if loader, ok := h.projects.(PublishSnapshotLoader); ok {
+		if snap, snapErr := loader.GetActivePublishSnapshot(c.RequestCtx(), projectID); snapErr == nil && snap != nil {
+			var snapElements []models.Element
+			if uErr := json.Unmarshal(snap.Elements, &snapElements); uErr == nil {
+				filtered := make([]models.Element, 0, len(snapElements))
+				for _, el := range snapElements {
+					if el.PageId != nil && protectedPages[*el.PageId] {
+						continue
+					}
+					filtered = append(filtered, el)
+				}
+				return utils.SendJSON(c, fiber.StatusOK, filtered)
+			}
+		}
+	}
+
 	elements, err := h.elementService.List(c.RequestCtx(), projectID)
 	if err != nil {
 		return utils.RespondError(c, err, "", "Failed to retrieve elements")
@@ -179,6 +196,25 @@ func (h *ElementHandler) ListPublicByPageIDs(c fiber.Ctx) error {
 		pageIDs = publicPageIDs
 		if len(pageIDs) == 0 {
 			return utils.SendJSON(c, fiber.StatusOK, []models.EditorElement{})
+		}
+	}
+
+	if loader, ok := h.projects.(PublishSnapshotLoader); ok {
+		if snap, snapErr := loader.GetActivePublishSnapshot(c.RequestCtx(), projectID); snapErr == nil && snap != nil {
+			var snapElements []models.Element
+			if uErr := json.Unmarshal(snap.Elements, &snapElements); uErr == nil {
+				wanted := make(map[string]bool, len(pageIDs))
+				for _, pid := range pageIDs {
+					wanted[pid] = true
+				}
+				filtered := make([]models.Element, 0, len(snapElements))
+				for _, el := range snapElements {
+					if el.PageId != nil && wanted[*el.PageId] {
+						filtered = append(filtered, el)
+					}
+				}
+				return utils.SendJSON(c, fiber.StatusOK, filtered)
+			}
 		}
 	}
 

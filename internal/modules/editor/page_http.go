@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,9 +40,16 @@ var pageAllowedCols = map[string]string{
 	"codePreamble":  "CodePreamble",
 }
 
+// PublishSnapshotLoader is optionally implemented by the projects repository
+// to serve published pages and elements from the active PublishSnapshot.
+type PublishSnapshotLoader interface {
+	GetActivePublishSnapshot(ctx context.Context, projectID string) (*models.PublishSnapshot, error)
+}
+
 // PageHandler serves page CRUD and public page endpoints.
 type PageHandler struct {
 	pageService PageService
+	snapshots   PublishSnapshotLoader
 }
 
 // NewPageHandler constructs a PageHandler; pageService may be nil to answer 503.
@@ -51,6 +59,9 @@ func NewPageHandler(pageService PageService) *PageHandler {
 
 // RegisterRoutes mounts page HTTP endpoints onto r.
 func (h *PageHandler) RegisterRoutes(r *httpx.Router, redisClient *redis.Client, projects httpx.PublicProjectGetter) {
+	if loader, ok := projects.(PublishSnapshotLoader); ok {
+		h.snapshots = loader
+	}
 	r.Public(fiber.MethodGet, "/pages/public/:projectid", cachePublicPreview(redisClient, projects, "route-pages"), h.ListPublic)
 	r.Public(fiber.MethodGet, "/pages/public/:projectid/:pageid", h.GetPublicByID)
 
@@ -111,6 +122,20 @@ func (h *PageHandler) listByProject(c fiber.Ctx, userID string, includeProtected
 	}
 	projectID := ids[0]
 
+	if userID == "" && h.snapshots != nil {
+		if snap, snapErr := h.snapshots.GetActivePublishSnapshot(c.RequestCtx(), projectID); snapErr == nil && snap != nil {
+			var pages []models.Page
+			if uErr := json.Unmarshal(snap.Pages, &pages); uErr == nil {
+				if !includeProtectedSecrets {
+					for i := range pages {
+						redactProtectedPageSecrets(&pages[i])
+					}
+				}
+				return utils.SendJSON(c, fiber.StatusOK, pages)
+			}
+		}
+	}
+
 	pages, err := h.pageService.ListByProject(c.RequestCtx(), projectID, userID)
 	if err != nil {
 		return utils.RespondError(c, err, "Project not found", "Failed to retrieve pages")
@@ -150,6 +175,23 @@ func (h *PageHandler) GetPublicByID(c fiber.Ctx) error {
 	}
 	if ok, err := h.ready(c); !ok {
 		return err
+	}
+	if h.snapshots != nil {
+		if snap, snapErr := h.snapshots.GetActivePublishSnapshot(c.RequestCtx(), ids[0]); snapErr == nil && snap != nil {
+			var pages []models.Page
+			if uErr := json.Unmarshal(snap.Pages, &pages); uErr == nil {
+				for i := range pages {
+					if pages[i].Id == ids[1] {
+						p := pages[i]
+						if !siteauth.HasValidInternalSecret(c.Get(siteauth.HeaderSiteInternalSecret)) {
+							redactProtectedPageSecrets(&p)
+						}
+						return utils.SendJSON(c, fiber.StatusOK, &p)
+					}
+				}
+				return utils.SendError(c, fiber.StatusNotFound, "Page not found", nil)
+			}
+		}
 	}
 	page, err := h.pageService.GetPublicByID(c.RequestCtx(), ids[0], ids[1])
 	if err != nil {

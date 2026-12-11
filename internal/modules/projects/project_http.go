@@ -37,6 +37,7 @@ func NewProjectHandler(svc ProjectServiceContract) *ProjectHandler {
 // RegisterRoutes mounts public, private, and project-scoped endpoints onto r.
 func (h *ProjectHandler) RegisterRoutes(r *httpx.Router) {
 	r.Public(fiber.MethodGet, "/projects/public/by-subdomain/:subdomain", h.GetPublicBySubdomain)
+	r.Public(fiber.MethodGet, "/projects/public/by-domain/:domain", h.GetPublicByDomain)
 	r.Public(fiber.MethodGet, "/projects/public/:projectid", h.GetPublicByID)
 
 	r.Private(fiber.MethodPost, "/projects", h.Create)
@@ -44,6 +45,12 @@ func (h *ProjectHandler) RegisterRoutes(r *httpx.Router) {
 	r.Private(fiber.MethodGet, "/projects/user", h.ListByUser)
 	r.Project(fiber.MethodGet, "/projects/:projectid", "projectid", authz.PermProjectView, h.GetByID)
 	r.Project(fiber.MethodGet, "/projects/:projectid/pages", "projectid", authz.PermPageView, h.ListPages)
+	r.Project(fiber.MethodPost, "/projects/:projectid/publish", "projectid", authz.PermProjectPublish, h.Publish)
+	r.Project(fiber.MethodPost, "/projects/:projectid/unpublish", "projectid", authz.PermProjectPublish, h.Unpublish)
+	r.Project(fiber.MethodGet, "/projects/:projectid/publish-snapshots", "projectid", authz.PermProjectView, h.ListPublishSnapshots)
+	r.Project(fiber.MethodPost, "/projects/:projectid/publish-snapshots/:snapshotId/rollback", "projectid", authz.PermProjectPublish, h.RollbackPublishSnapshot)
+	r.Project(fiber.MethodPatch, "/projects/:projectid/domain", "projectid", authz.PermProjectSettings, h.UpdateDomain)
+	r.Project(fiber.MethodPost, "/projects/:projectid/domain/verify", "projectid", authz.PermProjectSettings, h.VerifyDomain)
 	r.Project(fiber.MethodPost, "/projects/:projectid/transfer-ownership", "projectid", authz.PermProjectTransfer, h.TransferOwnership)
 	r.Project(fiber.MethodDelete, "/projects/:projectid", "projectid", authz.PermProjectDelete, h.Delete)
 	r.Project(fiber.MethodPatch, "/projects/:projectid", "projectid", authz.PermProjectView, h.Update)
@@ -69,6 +76,12 @@ func projectAccessFailure(err error) (status int, message string, ok bool) {
 		return http.StatusConflict, "This subdomain is already taken", true
 	case errors.Is(err, ErrInvalidSubdomain):
 		return http.StatusBadRequest, err.Error(), true
+	case errors.Is(err, ErrCustomDomainTaken):
+		return http.StatusConflict, "This custom domain is already in use", true
+	case errors.Is(err, ErrInvalidCustomDomain), errors.Is(err, ErrDomainNotConfigured), errors.Is(err, ErrDomainVerificationFailed):
+		return http.StatusBadRequest, err.Error(), true
+	case errors.Is(err, ErrSnapshotNotFound):
+		return http.StatusNotFound, "Publish snapshot not found", true
 	default:
 		return 0, "", false
 	}

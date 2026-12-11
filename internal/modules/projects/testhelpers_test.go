@@ -349,6 +349,34 @@ func (f *fkProjectRepo) GetPublicBySubdomain(ctx context.Context, subdomain stri
 	return f.OnGetPublicBySubdomain(ctx, subdomain)
 }
 
+func (f *fkProjectRepo) GetPublicByDomain(context.Context, string) (*models.Project, error) {
+	return nil, ErrProjectNotFound
+}
+
+func (f *fkProjectRepo) CreatePublishSnapshot(context.Context, string, string, string) (*models.PublishSnapshot, *models.Project, error) {
+	return nil, nil, nil
+}
+
+func (f *fkProjectRepo) Unpublish(context.Context, string) (*models.Project, error) {
+	return nil, nil
+}
+
+func (f *fkProjectRepo) ListPublishSnapshots(context.Context, string) ([]models.PublishSnapshotSummary, error) {
+	return nil, nil
+}
+
+func (f *fkProjectRepo) RollbackPublishSnapshot(context.Context, string, string) (*models.Project, error) {
+	return nil, nil
+}
+
+func (f *fkProjectRepo) UpdateCustomDomain(context.Context, string, *string, *string) (*models.Project, error) {
+	return nil, nil
+}
+
+func (f *fkProjectRepo) MarkCustomDomainVerified(context.Context, string) (*models.Project, error) {
+	return nil, nil
+}
+
 func (f *fkProjectRepo) GetByID(ctx context.Context, projectID string, userID string) (*models.Project, error) {
 	f.Calls = append(f.Calls, "GetByID")
 	if f.OnGetByID == nil {

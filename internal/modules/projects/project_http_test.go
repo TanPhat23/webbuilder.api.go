@@ -59,6 +59,62 @@ func (s *projectHandlerStub) GetPublicBySubdomain(_ context.Context, subdomain s
 	return &models.Project{ID: "p-sub", Name: "Public site", Subdomain: &subdomain, Published: true}, nil
 }
 
+func (s *projectHandlerStub) GetPublicByDomain(_ context.Context, domain string) (*models.Project, error) {
+	s.gotPublic = domain
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &models.Project{ID: "p-dom", Name: "Public site", CustomDomain: &domain, CustomDomainVerified: true, Published: true}, nil
+}
+
+func (s *projectHandlerStub) Publish(_ context.Context, projectID, userID, note string) (*models.PublishSnapshot, *models.Project, error) {
+	s.gotProject, s.gotUser = projectID, userID
+	if s.err != nil {
+		return nil, nil, s.err
+	}
+	return &models.PublishSnapshot{ID: "snap-1", ProjectId: projectID, Version: 1, Note: note}, &models.Project{ID: projectID, Published: true}, nil
+}
+
+func (s *projectHandlerStub) Unpublish(_ context.Context, projectID, userID string) (*models.Project, error) {
+	s.gotProject, s.gotUser = projectID, userID
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &models.Project{ID: projectID, Published: false}, nil
+}
+
+func (s *projectHandlerStub) ListPublishSnapshots(_ context.Context, projectID, userID string) ([]models.PublishSnapshotSummary, error) {
+	s.gotProject, s.gotUser = projectID, userID
+	if s.err != nil {
+		return nil, s.err
+	}
+	return []models.PublishSnapshotSummary{{ID: "snap-1", ProjectId: projectID, Version: 1, IsActive: true}}, nil
+}
+
+func (s *projectHandlerStub) RollbackPublishSnapshot(_ context.Context, projectID, userID, _ string) (*models.Project, error) {
+	s.gotProject, s.gotUser = projectID, userID
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &models.Project{ID: projectID, Published: true}, nil
+}
+
+func (s *projectHandlerStub) UpdateDomain(_ context.Context, projectID, userID, domain string) (*models.Project, error) {
+	s.gotProject, s.gotUser = projectID, userID
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &models.Project{ID: projectID, CustomDomain: &domain}, nil
+}
+
+func (s *projectHandlerStub) VerifyDomain(_ context.Context, projectID, userID string) (*models.Project, error) {
+	s.gotProject, s.gotUser = projectID, userID
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &models.Project{ID: projectID, CustomDomainVerified: true}, nil
+}
+
 func (s *projectHandlerStub) ListPages(_ context.Context, projectID, userID string) ([]models.Page, error) {
 	s.gotProject, s.gotUser = projectID, userID
 	if s.err != nil {

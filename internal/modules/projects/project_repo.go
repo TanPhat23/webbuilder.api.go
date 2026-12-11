@@ -25,6 +25,7 @@ var (
 type ProjectRepository interface {
 	GetPublicByID(ctx context.Context, projectID string) (*models.Project, error)
 	GetPublicBySubdomain(ctx context.Context, subdomain string) (*models.Project, error)
+	GetPublicByDomain(ctx context.Context, domain string) (*models.Project, error)
 	GetByID(ctx context.Context, projectID, userID string) (*models.Project, error)
 	GetWithAccess(ctx context.Context, projectID, userID string) (*models.Project, error)
 	ListByUser(ctx context.Context, userID string) ([]models.Project, error)
@@ -41,12 +42,23 @@ type ProjectRepository interface {
 	Restore(ctx context.Context, projectID, userID string) error
 	ExistsForUser(ctx context.Context, projectID, userID string) (bool, error)
 	GetWithLock(ctx context.Context, projectID, userID string) (*models.Project, error)
+	CreatePublishSnapshot(ctx context.Context, projectID, userID, note string) (*models.PublishSnapshot, *models.Project, error)
+	Unpublish(ctx context.Context, projectID string) (*models.Project, error)
+	ListPublishSnapshots(ctx context.Context, projectID string) ([]models.PublishSnapshotSummary, error)
+	RollbackPublishSnapshot(ctx context.Context, projectID, snapshotID string) (*models.Project, error)
+	UpdateCustomDomain(ctx context.Context, projectID string, domain *string, token *string) (*models.Project, error)
+	MarkCustomDomainVerified(ctx context.Context, projectID string) (*models.Project, error)
 }
 
 func mapProjectConstraintError(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "Project_Subdomain_key") {
-		return ErrSubdomainTaken
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if strings.Contains(pgErr.ConstraintName, "Project_Subdomain_key") {
+			return ErrSubdomainTaken
+		}
+		if strings.Contains(pgErr.ConstraintName, "idx_project_custom_domain_unique") {
+			return ErrCustomDomainTaken
+		}
 	}
 	return nil
 }
@@ -93,6 +105,7 @@ func (r *GormProjectRepository) GetWithAccess(ctx context.Context, projectID, us
 			projectID, userID, userID).
 		First(ctx)
 	if err == nil {
+		project.ComputeHasUnpublishedChanges()
 		return &project, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -128,6 +141,10 @@ func (r *GormProjectRepository) GetPublicByID(ctx context.Context, projectID str
 		return nil, fmt.Errorf("failed to get public project: %w", err)
 	}
 
+	if err := r.applyActiveSnapshotToProject(ctx, &project); err != nil {
+		return nil, err
+	}
+	project.ComputeHasUnpublishedChanges()
 	return &project, nil
 }
 
@@ -147,6 +164,10 @@ func (r *GormProjectRepository) GetPublicBySubdomain(ctx context.Context, subdom
 		return nil, fmt.Errorf("failed to get public project by subdomain: %w", err)
 	}
 
+	if err := r.applyActiveSnapshotToProject(ctx, &project); err != nil {
+		return nil, err
+	}
+	project.ComputeHasUnpublishedChanges()
 	return &project, nil
 }
 

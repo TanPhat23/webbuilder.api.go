@@ -19,6 +19,7 @@ var ErrInvalidSubdomain = errors.New("invalid subdomain")
 type ProjectServiceContract interface {
 	GetPublicByID(ctx context.Context, projectID string) (*models.Project, error)
 	GetPublicBySubdomain(ctx context.Context, subdomain string) (*models.Project, error)
+	GetPublicByDomain(ctx context.Context, domain string) (*models.Project, error)
 	GetByID(ctx context.Context, projectID, userID string) (*models.Project, error)
 	GetWithAccess(ctx context.Context, projectID, userID string) (*models.Project, error)
 	ListByUser(ctx context.Context, userID string) ([]models.Project, error)
@@ -35,6 +36,12 @@ type ProjectServiceContract interface {
 	Restore(ctx context.Context, projectID, userID string) error
 	ExistsForUser(ctx context.Context, projectID, userID string) (bool, error)
 	GetWithLock(ctx context.Context, projectID, userID string) (*models.Project, error)
+	Publish(ctx context.Context, projectID, userID, note string) (*models.PublishSnapshot, *models.Project, error)
+	Unpublish(ctx context.Context, projectID, userID string) (*models.Project, error)
+	ListPublishSnapshots(ctx context.Context, projectID, userID string) ([]models.PublishSnapshotSummary, error)
+	RollbackPublishSnapshot(ctx context.Context, projectID, userID, snapshotID string) (*models.Project, error)
+	UpdateDomain(ctx context.Context, projectID, userID, rawDomain string) (*models.Project, error)
+	VerifyDomain(ctx context.Context, projectID, userID string) (*models.Project, error)
 }
 
 func emitAccessChanged(ctx context.Context, bus *events.Bus, hook func(projectID, userID string), projectID, userID string) {

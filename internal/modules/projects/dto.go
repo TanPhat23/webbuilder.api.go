@@ -34,6 +34,16 @@ type TransferOwnershipRequest struct {
 	NewOwnerID string `json:"newOwnerId" validate:"required,min=1"`
 }
 
+// PublishProjectRequest is the optional JSON payload for POST /projects/:projectid/publish.
+type PublishProjectRequest struct {
+	Note string `json:"note" validate:"omitempty,max=280"`
+}
+
+// UpdateDomainRequest is the JSON payload for PATCH /projects/:projectid/domain.
+type UpdateDomainRequest struct {
+	CustomDomain string `json:"customDomain" validate:"omitempty,max=253"`
+}
+
 // CreateCollaboratorRequest is the JSON payload for POST /collaborators.
 type CreateCollaboratorRequest struct {
 	ProjectID string                  `json:"projectId" validate:"required,min=1"`

@@ -52,6 +52,9 @@ func serveCachedPreview(c fiber.Ctx, client *redis.Client, projects httpx.Public
 	}
 
 	revision := strconv.FormatInt(project.UpdatedAt.UnixNano(), 10)
+	if project.ActiveSnapshotId != nil && *project.ActiveSnapshotId != "" {
+		revision += ":" + *project.ActiveSnapshotId
+	}
 	scopeSuffix := ""
 	if resource == "elements" || resource == "route-pages" {
 		if siteauth.HasValidInternalSecret(c.Get(siteauth.HeaderSiteInternalSecret)) {
