@@ -20,6 +20,7 @@ import (
 	"my-go-app/internal/modules/payments"
 	"my-go-app/internal/modules/projects"
 	"my-go-app/internal/modules/siteauthmod"
+	"my-go-app/internal/modules/supabaseint"
 	"my-go-app/internal/modules/users"
 	"my-go-app/internal/modules/webhooks"
 	"my-go-app/internal/platform/email"
@@ -163,6 +164,12 @@ func New(deps Deps) *App {
 		Images: figmaImages,
 	})
 
+	supabaseMod := supabaseint.New(supabaseint.Deps{
+		DB:       deps.DB,
+		Sealer:   deps.Sealer,
+		Projects: projectsMod.ProjectRepo(),
+	})
+
 	agentTokensMod := agenttokens.New(agenttokens.Deps{
 		DB: deps.DB,
 	})
@@ -230,6 +237,7 @@ func New(deps Deps) *App {
 			agentTokensMod,
 			mediaMod,
 			figmaMod,
+			supabaseMod,
 			collabMod,
 			usersMod,
 			appDataMod,

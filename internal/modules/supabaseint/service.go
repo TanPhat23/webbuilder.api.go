@@ -1,0 +1,587 @@
+package supabaseint
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"my-go-app/internal/models"
+	"my-go-app/internal/platform/security"
+)
+
+const (
+	oauthStateAAD      = "supabase-oauth-state:v1"
+	oauthStateTTL      = 10 * time.Minute
+	tokenRefreshMargin = 60 * time.Second
+)
+
+var validProjectRefRe = regexp.MustCompile(`^[a-z0-9]{10,40}$`)
+
+// OAuthConfig holds server-side Supabase OAuth App settings.
+type OAuthConfig struct {
+	ClientID       string
+	ClientSecret   string
+	RedirectURL    string
+	APIBaseURL     string
+	SitesBaseURL   string
+	SiteRootDomain string
+}
+
+// ConfigFromEnv reads Supabase OAuth configuration from environment variables.
+func ConfigFromEnv() OAuthConfig {
+	return OAuthConfig{
+		ClientID:       strings.TrimSpace(os.Getenv("SUPABASE_OAUTH_CLIENT_ID")),
+		ClientSecret:   strings.TrimSpace(os.Getenv("SUPABASE_OAUTH_CLIENT_SECRET")),
+		RedirectURL:    strings.TrimSpace(os.Getenv("SUPABASE_OAUTH_REDIRECT_URL")),
+		APIBaseURL:     strings.TrimSpace(os.Getenv("SUPABASE_API_BASE_URL")),
+		SitesBaseURL:   strings.TrimSpace(os.Getenv("SITES_BASE_URL")),
+		SiteRootDomain: strings.TrimSpace(os.Getenv("SITE_ROOT_DOMAIN")),
+	}
+}
+
+func (c OAuthConfig) configured() bool {
+	return c.ClientID != "" && c.ClientSecret != "" && c.RedirectURL != ""
+}
+
+// ProjectLookup reads project metadata (subdomain/customDomain) for redirect URL registration.
+type ProjectLookup interface {
+	GetByID(ctx context.Context, projectID, userID string) (*models.Project, error)
+}
+
+// Status is the public integration status returned to the editor.
+type Status struct {
+	Available     bool       `json:"available"`
+	Connected     bool       `json:"connected"`
+	AccountHandle string     `json:"accountHandle,omitempty"`
+	UpdatedAt     *time.Time `json:"updatedAt,omitempty"`
+}
+
+// ProjectSummary is a lightweight Supabase project entry for the editor dropdown.
+type ProjectSummary struct {
+	ID             string `json:"id"`
+	OrganizationID string `json:"organizationId"`
+	Name           string `json:"name"`
+	Region         string `json:"region"`
+	Status         string `json:"status"`
+}
+
+// LinkResult is returned after linking a Supabase project to a WebBuilder project.
+type LinkResult struct {
+	ProjectRef             string   `json:"projectRef"`
+	SupabaseURL            string   `json:"supabaseUrl"`
+	SupabaseAnonKey        string   `json:"supabaseAnonKey"`
+	RedirectURLsConfigured []string `json:"redirectUrlsConfigured,omitempty"`
+	RedirectURLWarning     string   `json:"redirectUrlWarning,omitempty"`
+}
+
+// CallbackOutcome carries the result of completing an OAuth callback.
+type CallbackOutcome struct {
+	ReturnOrigin  string
+	AccountHandle string
+}
+
+type storedTokens struct {
+	AccessToken  string    `json:"accessToken"`
+	RefreshToken string    `json:"refreshToken"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+}
+
+type oauthStatePayload struct {
+	Nonce        string `json:"n"`
+	UserID       string `json:"u"`
+	CodeVerifier string `json:"v"`
+	ReturnOrigin string `json:"o,omitempty"`
+	ExpiresAt    int64  `json:"e"`
+}
+
+// Service implements Supabase OAuth 2.0 + PKCE and Management API operations.
+type Service struct {
+	store    Store
+	sealer   security.Sealer
+	api      ManagementAPI
+	projects ProjectLookup
+	cfg      OAuthConfig
+	now      func() time.Time
+
+	replayMu   sync.Mutex
+	usedNonces map[string]time.Time
+}
+
+// NewService constructs a Supabase integration Service.
+func NewService(
+	store Store,
+	sealer security.Sealer,
+	api ManagementAPI,
+	projects ProjectLookup,
+	cfg OAuthConfig,
+) *Service {
+	return &Service{
+		store:      store,
+		sealer:     sealer,
+		api:        api,
+		projects:   projects,
+		cfg:        cfg,
+		now:        time.Now,
+		usedNonces: make(map[string]time.Time),
+	}
+}
+
+func (s *Service) isAvailable() bool {
+	return s != nil && s.store != nil && s.sealer != nil && s.api != nil && s.cfg.configured()
+}
+
+func tokenAAD(userID string) []byte {
+	return []byte(providerName + ":" + userID)
+}
+
+func randomBase64URL(nBytes int) (string, error) {
+	buf := make([]byte, nBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func pkceS256(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (s *Service) consumeNonce(nonce string, expiresAt time.Time) bool {
+	s.replayMu.Lock()
+	defer s.replayMu.Unlock()
+	now := s.now()
+	for k, exp := range s.usedNonces {
+		if now.After(exp) {
+			delete(s.usedNonces, k)
+		}
+	}
+	if _, seen := s.usedNonces[nonce]; seen {
+		return false
+	}
+	s.usedNonces[nonce] = expiresAt
+	return true
+}
+
+// Status reports whether Supabase OAuth is configured and whether userID has connected an account.
+func (s *Service) Status(ctx context.Context, userID string) (Status, error) {
+	if !s.isAvailable() {
+		return Status{Available: false, Connected: false}, nil
+	}
+	rec, err := s.store.Get(ctx, userID, providerName)
+	if err != nil {
+		return Status{}, err
+	}
+	if rec == nil || len(rec.SecretCipher) == 0 {
+		return Status{Available: true, Connected: false}, nil
+	}
+	handle := ""
+	if rec.AccountHandle != nil {
+		handle = *rec.AccountHandle
+	}
+	updated := rec.UpdatedAt
+	return Status{
+		Available:     true,
+		Connected:     true,
+		AccountHandle: handle,
+		UpdatedAt:     &updated,
+	}, nil
+}
+
+// AuthorizeURL generates a PKCE S256 + AEAD-sealed-state Supabase OAuth authorize URL.
+func (s *Service) AuthorizeURL(userID, returnOrigin string) (string, error) {
+	if !s.isAvailable() {
+		return "", ErrUnavailable
+	}
+	verifier, err := randomBase64URL(32)
+	if err != nil {
+		return "", err
+	}
+	nonce, err := randomBase64URL(16)
+	if err != nil {
+		return "", err
+	}
+	payload := oauthStatePayload{
+		Nonce:        nonce,
+		UserID:       userID,
+		CodeVerifier: verifier,
+		ReturnOrigin: returnOrigin,
+		ExpiresAt:    s.now().Add(oauthStateTTL).Unix(),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	sealed, err := s.sealer.Seal(raw, []byte(oauthStateAAD))
+	if err != nil {
+		return "", err
+	}
+	state := base64.RawURLEncoding.EncodeToString(sealed)
+
+	apiBase := strings.TrimRight(s.cfg.APIBaseURL, "/")
+	if apiBase == "" {
+		apiBase = DefaultAPIBaseURL
+	}
+	q := url.Values{}
+	q.Set("client_id", s.cfg.ClientID)
+	q.Set("redirect_uri", s.cfg.RedirectURL)
+	q.Set("response_type", "code")
+	q.Set("code_challenge", pkceS256(verifier))
+	q.Set("code_challenge_method", "S256")
+	q.Set("state", state)
+	return apiBase + "/v1/oauth/authorize?" + q.Encode(), nil
+}
+
+// ParseStateOrigin extracts the verified returnOrigin from a sealed OAuth state, even if
+// the user denied consent on Supabase's screen.
+func (s *Service) ParseStateOrigin(state string) string {
+	if !s.isAvailable() || strings.TrimSpace(state) == "" {
+		return ""
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(state)
+	if err != nil {
+		return ""
+	}
+	plain, err := s.sealer.Open(sealed, []byte(oauthStateAAD))
+	if err != nil {
+		return ""
+	}
+	var payload oauthStatePayload
+	if err := json.Unmarshal(plain, &payload); err != nil {
+		return ""
+	}
+	return payload.ReturnOrigin
+}
+
+// CompleteCallback verifies state, exchanges the authorization code for tokens, and stores them encrypted.
+func (s *Service) CompleteCallback(ctx context.Context, code, state string) (CallbackOutcome, error) {
+	if !s.isAvailable() {
+		return CallbackOutcome{}, ErrUnavailable
+	}
+	if strings.TrimSpace(code) == "" || strings.TrimSpace(state) == "" {
+		return CallbackOutcome{}, ErrInvalidState
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(state)
+	if err != nil {
+		return CallbackOutcome{}, ErrInvalidState
+	}
+	plain, err := s.sealer.Open(sealed, []byte(oauthStateAAD))
+	if err != nil {
+		return CallbackOutcome{}, ErrInvalidState
+	}
+	var payload oauthStatePayload
+	if err := json.Unmarshal(plain, &payload); err != nil {
+		return CallbackOutcome{}, ErrInvalidState
+	}
+	expiresAt := time.Unix(payload.ExpiresAt, 0)
+	if payload.UserID == "" || payload.CodeVerifier == "" || payload.Nonce == "" || s.now().After(expiresAt) {
+		return CallbackOutcome{}, ErrInvalidState
+	}
+	if !s.consumeNonce(payload.Nonce, expiresAt) {
+		return CallbackOutcome{}, ErrInvalidState
+	}
+
+	tok, err := s.api.ExchangeCode(ctx, code, payload.CodeVerifier, s.cfg.RedirectURL)
+	if err != nil {
+		return CallbackOutcome{ReturnOrigin: payload.ReturnOrigin}, err
+	}
+
+	handle := "Supabase"
+	if orgs, orgErr := s.api.ListOrganizations(ctx, tok.AccessToken); orgErr == nil && len(orgs) > 0 {
+		if name := strings.TrimSpace(orgs[0].Name); name != "" {
+			handle = name
+		}
+	}
+
+	if err := s.saveTokens(ctx, payload.UserID, tok, handle); err != nil {
+		return CallbackOutcome{ReturnOrigin: payload.ReturnOrigin}, err
+	}
+	return CallbackOutcome{
+		ReturnOrigin:  payload.ReturnOrigin,
+		AccountHandle: handle,
+	}, nil
+}
+
+func (s *Service) saveTokens(ctx context.Context, userID string, tok *TokenResponse, accountHandle string) error {
+	ttl := time.Duration(tok.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	st := storedTokens{
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		ExpiresAt:    s.now().Add(ttl),
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	cipher, err := s.sealer.Seal(raw, tokenAAD(userID))
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	var handlePtr *string
+	if strings.TrimSpace(accountHandle) != "" {
+		h := strings.TrimSpace(accountHandle)
+		handlePtr = &h
+	}
+	return s.store.Upsert(ctx, &models.UserIntegration{
+		Id:            uuid.NewString(),
+		UserId:        userID,
+		Provider:      providerName,
+		SecretCipher:  cipher,
+		AccountHandle: handlePtr,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	})
+}
+
+func (s *Service) validAccessToken(ctx context.Context, userID string) (string, error) {
+	if !s.isAvailable() {
+		return "", ErrUnavailable
+	}
+	rec, err := s.store.Get(ctx, userID, providerName)
+	if err != nil {
+		return "", err
+	}
+	if rec == nil || len(rec.SecretCipher) == 0 {
+		return "", ErrNotConnected
+	}
+	plain, err := s.sealer.Open(rec.SecretCipher, tokenAAD(userID))
+	if err != nil {
+		return "", ErrTokenExpired
+	}
+	var st storedTokens
+	if err := json.Unmarshal(plain, &st); err != nil || st.AccessToken == "" {
+		return "", ErrTokenExpired
+	}
+	if s.now().Add(tokenRefreshMargin).Before(st.ExpiresAt) {
+		return st.AccessToken, nil
+	}
+	if st.RefreshToken == "" {
+		return "", ErrTokenExpired
+	}
+	refreshed, err := s.api.RefreshToken(ctx, st.RefreshToken)
+	if err != nil {
+		return "", err
+	}
+	if refreshed.RefreshToken == "" {
+		refreshed.RefreshToken = st.RefreshToken
+	}
+	handle := ""
+	if rec.AccountHandle != nil {
+		handle = *rec.AccountHandle
+	}
+	if err := s.saveTokens(ctx, userID, refreshed, handle); err != nil {
+		return "", err
+	}
+	return refreshed.AccessToken, nil
+}
+
+// Disconnect removes the user's stored Supabase OAuth tokens.
+func (s *Service) Disconnect(ctx context.Context, userID string) error {
+	if !s.isAvailable() {
+		return ErrUnavailable
+	}
+	return s.store.Delete(ctx, userID, providerName)
+}
+
+// ListProjects returns the user's Supabase projects via the Management API.
+func (s *Service) ListProjects(ctx context.Context, userID string) ([]ProjectSummary, error) {
+	accessToken, err := s.validAccessToken(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	projects, err := s.api.ListProjects(ctx, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProjectSummary, 0, len(projects))
+	for _, p := range projects {
+		out = append(out, ProjectSummary{
+			ID:             p.ID,
+			OrganizationID: p.OrganizationID,
+			Name:           p.Name,
+			Region:         p.Region,
+			Status:         p.Status,
+		})
+	}
+	return out, nil
+}
+
+func isServiceRoleJWT(key string) bool {
+	parts := strings.Split(key, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return false
+	}
+	role, _ := claims["role"].(string)
+	return strings.EqualFold(role, "service_role")
+}
+
+func isSafePublicKey(key string) bool {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" || strings.HasPrefix(trimmed, "sb_secret_") || isServiceRoleJWT(trimmed) {
+		return false
+	}
+	return true
+}
+
+func pickPublicAPIKey(keys []APIKey) string {
+	// Prefer modern publishable key when available.
+	for _, k := range keys {
+		val := strings.TrimSpace(k.APIKey)
+		if strings.HasPrefix(val, "sb_publishable_") && isSafePublicKey(val) {
+			return val
+		}
+	}
+	// Fall back to legacy anon key.
+	for _, k := range keys {
+		if strings.EqualFold(strings.TrimSpace(k.Name), "anon") && isSafePublicKey(k.APIKey) {
+			return strings.TrimSpace(k.APIKey)
+		}
+	}
+	return ""
+}
+
+func (s *Service) buildCallbackURLs(project *models.Project) []string {
+	var urls []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			return
+		}
+		if _, exists := seen[u]; exists {
+			return
+		}
+		seen[u] = struct{}{}
+		urls = append(urls, u)
+	}
+
+	if base := strings.TrimRight(s.cfg.SitesBaseURL, "/"); base != "" {
+		add(base + "/api/site-auth/callback")
+	}
+	if project != nil {
+		if project.Subdomain != nil && strings.TrimSpace(*project.Subdomain) != "" && s.cfg.SiteRootDomain != "" {
+			root := strings.TrimPrefix(strings.TrimSpace(s.cfg.SiteRootDomain), ".")
+			add("https://" + strings.TrimSpace(*project.Subdomain) + "." + root + "/api/site-auth/callback")
+		}
+		if project.CustomDomain != nil && strings.TrimSpace(*project.CustomDomain) != "" {
+			add("https://" + strings.TrimSpace(*project.CustomDomain) + "/api/site-auth/callback")
+		}
+	}
+	return urls
+}
+
+func mergeURIAllowList(existing string, additions []string) (string, bool) {
+	seen := make(map[string]struct{})
+	var items []string
+	for _, part := range strings.Split(existing, ",") {
+		clean := strings.TrimSpace(part)
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		items = append(items, clean)
+	}
+	changed := false
+	for _, add := range additions {
+		clean := strings.TrimSpace(add)
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		items = append(items, clean)
+		changed = true
+	}
+	return strings.Join(items, ","), changed
+}
+
+// LinkProject fetches the public anon/publishable key for projectRef and optionally
+// adds the WebBuilder site's auth callback URLs to Supabase's redirect allow-list.
+func (s *Service) LinkProject(
+	ctx context.Context,
+	userID, projectID, projectRef string,
+	configureRedirects bool,
+) (LinkResult, error) {
+	ref := strings.ToLower(strings.TrimSpace(projectRef))
+	if !validProjectRefRe.MatchString(ref) {
+		return LinkResult{}, ErrInvalidProjectRef
+	}
+	accessToken, err := s.validAccessToken(ctx, userID)
+	if err != nil {
+		return LinkResult{}, err
+	}
+
+	keys, err := s.api.GetAPIKeys(ctx, accessToken, ref)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	publicKey := pickPublicAPIKey(keys)
+	if publicKey == "" {
+		return LinkResult{}, ErrNoPublicKey
+	}
+
+	result := LinkResult{
+		ProjectRef:      ref,
+		SupabaseURL:     "https://" + ref + ".supabase.co",
+		SupabaseAnonKey: publicKey,
+	}
+
+	if configureRedirects {
+		var project *models.Project
+		if s.projects != nil && projectID != "" {
+			if p, lookupErr := s.projects.GetByID(ctx, projectID, userID); lookupErr == nil {
+				project = p
+			}
+		}
+		callbackURLs := s.buildCallbackURLs(project)
+		if len(callbackURLs) > 0 {
+			authCfg, cfgErr := s.api.GetAuthConfig(ctx, accessToken, ref)
+			if cfgErr != nil {
+				result.RedirectURLWarning = "Linked project keys, but could not read Supabase Auth redirect URLs."
+			} else {
+				merged, changed := mergeURIAllowList(authCfg.URIAllowList, callbackURLs)
+				if !changed {
+					result.RedirectURLsConfigured = callbackURLs
+				} else if updErr := s.api.UpdateAuthConfig(ctx, accessToken, ref, merged); updErr != nil {
+					if errors.Is(updErr, ErrTokenExpired) {
+						result.RedirectURLWarning = "Linked project keys, but token expired while updating redirect URLs."
+					} else {
+						result.RedirectURLWarning = "Linked project keys, but could not update Supabase Auth redirect URLs automatically."
+					}
+				} else {
+					result.RedirectURLsConfigured = callbackURLs
+				}
+			}
+		}
+	}
+
+	return result, nil
+}
