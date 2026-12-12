@@ -494,6 +494,31 @@ func pickPublicAPIKey(keys []APIKey) string {
 	return ""
 }
 
+func (s *Service) primarySiteOrigin(project *models.Project) string {
+	if project != nil {
+		if project.CustomDomain != nil && strings.TrimSpace(*project.CustomDomain) != "" {
+			return "https://" + strings.TrimSpace(*project.CustomDomain)
+		}
+		if project.Subdomain != nil && strings.TrimSpace(*project.Subdomain) != "" {
+			root := strings.TrimPrefix(strings.TrimSpace(s.cfg.SiteRootDomain), ".")
+			if root == "" && strings.TrimSpace(s.cfg.SitesBaseURL) != "" {
+				if parsed, err := url.Parse(strings.TrimSpace(s.cfg.SitesBaseURL)); err == nil && parsed.Hostname() != "" {
+					root = parsed.Hostname()
+				}
+			}
+			if root != "" {
+				return "https://" + strings.TrimSpace(*project.Subdomain) + "." + root
+			}
+		}
+	}
+	return strings.TrimRight(strings.TrimSpace(s.cfg.SitesBaseURL), "/")
+}
+
+func isDefaultLocalhostSiteURL(siteURL string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(siteURL))
+	return trimmed == "" || strings.HasPrefix(trimmed, "http://localhost") || strings.HasPrefix(trimmed, "http://127.0.0.1")
+}
+
 func (s *Service) buildCallbackURLs(project *models.Project) []string {
 	var urls []string
 	seen := make(map[string]struct{})
@@ -508,17 +533,32 @@ func (s *Service) buildCallbackURLs(project *models.Project) []string {
 		seen[u] = struct{}{}
 		urls = append(urls, u)
 	}
+	addOrigin := func(origin string) {
+		clean := strings.TrimRight(strings.TrimSpace(origin), "/")
+		if clean == "" {
+			return
+		}
+		add(clean + "/api/site-auth/callback")
+		add(clean + "/api/site-auth/callback**")
+	}
 
 	if base := strings.TrimRight(s.cfg.SitesBaseURL, "/"); base != "" {
-		add(base + "/api/site-auth/callback")
+		addOrigin(base)
 	}
 	if project != nil {
-		if project.Subdomain != nil && strings.TrimSpace(*project.Subdomain) != "" && s.cfg.SiteRootDomain != "" {
+		if project.Subdomain != nil && strings.TrimSpace(*project.Subdomain) != "" {
 			root := strings.TrimPrefix(strings.TrimSpace(s.cfg.SiteRootDomain), ".")
-			add("https://" + strings.TrimSpace(*project.Subdomain) + "." + root + "/api/site-auth/callback")
+			if root == "" && strings.TrimSpace(s.cfg.SitesBaseURL) != "" {
+				if parsed, err := url.Parse(strings.TrimSpace(s.cfg.SitesBaseURL)); err == nil && parsed.Hostname() != "" {
+					root = parsed.Hostname()
+				}
+			}
+			if root != "" {
+				addOrigin("https://" + strings.TrimSpace(*project.Subdomain) + "." + root)
+			}
 		}
 		if project.CustomDomain != nil && strings.TrimSpace(*project.CustomDomain) != "" {
-			add("https://" + strings.TrimSpace(*project.CustomDomain) + "/api/site-auth/callback")
+			addOrigin("https://" + strings.TrimSpace(*project.CustomDomain))
 		}
 	}
 	return urls
@@ -599,9 +639,16 @@ func (s *Service) LinkProject(
 				result.RedirectURLWarning = "Linked project keys, but could not read Supabase Auth redirect URLs."
 			} else {
 				merged, changed := mergeURIAllowList(authCfg.URIAllowList, callbackURLs)
-				if !changed {
+				patch := map[string]any{}
+				if changed {
+					patch["uri_allow_list"] = merged
+				}
+				if primaryOrigin := s.primarySiteOrigin(project); primaryOrigin != "" && isDefaultLocalhostSiteURL(authCfg.SiteURL) {
+					patch["site_url"] = primaryOrigin
+				}
+				if len(patch) == 0 {
 					result.RedirectURLsConfigured = callbackURLs
-				} else if updErr := s.api.UpdateAuthConfig(ctx, accessToken, ref, merged); updErr != nil {
+				} else if updErr := s.api.PatchAuthConfig(ctx, accessToken, ref, patch); updErr != nil {
 					if errors.Is(updErr, ErrTokenExpired) {
 						result.RedirectURLWarning = "Linked project keys, but token expired while updating redirect URLs."
 					} else {

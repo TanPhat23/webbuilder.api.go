@@ -85,6 +85,13 @@ func (f *fakeAPI) PatchAuthConfig(_ context.Context, _, _ string, patch map[stri
 	if f.authCfg == nil {
 		f.authCfg = &AuthConfig{}
 	}
+	if v, ok := patch["uri_allow_list"].(string); ok {
+		f.updatedURIList = v
+		f.authCfg.URIAllowList = v
+	}
+	if v, ok := patch["site_url"].(string); ok {
+		f.authCfg.SiteURL = v
+	}
 	if v, ok := patch["mailer_autoconfirm"].(bool); ok {
 		f.authCfg.MailerAutoconfirm = v
 	}
@@ -221,8 +228,12 @@ func TestOAuthFlowAndProjectLinking(t *testing.T) {
 	if linked.SupabaseURL != "https://abcdefghijklmnop.supabase.co" || linked.SupabaseAnonKey != "sb_publishable_safe_public_key" {
 		t.Fatalf("unexpected linked result: %+v", linked)
 	}
-	if api.updatedURIList != "https://existing.example.com/cb,https://sites.example.com/api/site-auth/callback,https://stride.sites.example.com/api/site-auth/callback" {
+	expectedURIList := "https://existing.example.com/cb,https://sites.example.com/api/site-auth/callback,https://sites.example.com/api/site-auth/callback**,https://stride.sites.example.com/api/site-auth/callback,https://stride.sites.example.com/api/site-auth/callback**"
+	if api.updatedURIList != expectedURIList {
 		t.Fatalf("unexpected updated URI allow list: %q", api.updatedURIList)
+	}
+	if api.authCfg.SiteURL != "https://stride.sites.example.com" {
+		t.Fatalf("expected site_url updated from empty/localhost, got %q", api.authCfg.SiteURL)
 	}
 
 	// 8. Token auto-refresh when near expiry.
