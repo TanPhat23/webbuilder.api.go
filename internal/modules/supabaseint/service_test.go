@@ -47,6 +47,8 @@ type fakeAPI struct {
 	authCfg        *AuthConfig
 	updatedURIList string
 	lastPatch      map[string]any
+	lastSQL        string
+	sqlRows        []map[string]any
 	refreshCalls   int
 }
 
@@ -114,6 +116,11 @@ func (f *fakeAPI) PatchAuthConfig(_ context.Context, _, _ string, patch map[stri
 		f.authCfg.MailerSubjectsConfirmation = v
 	}
 	return nil
+}
+
+func (f *fakeAPI) RunSQL(_ context.Context, _, _, query string) ([]map[string]any, error) {
+	f.lastSQL = query
+	return f.sqlRows, nil
 }
 
 type fakeProjects struct {
@@ -265,6 +272,32 @@ func TestOAuthFlowAndProjectLinking(t *testing.T) {
 	}
 	if tpl, _ := api.lastPatch["mailer_templates_confirmation_content"].(string); !strings.Contains(tpl, "Stride Footwear") || strings.Contains(strings.ToLower(tpl), "supabase") || strings.Contains(strings.ToLower(tpl), "webbuilder") {
 		t.Fatalf("confirmation template leaked infra or missed brand: %q", tpl)
+	}
+
+	// 9b. Supabase Users & Roles (RBAC).
+	api.sqlRows = []map[string]any{
+		{
+			"id":             "11111111-1111-4111-8111-111111111111",
+			"email":          "alice@example.com",
+			"name":           "Alice",
+			"app_metadata":   map[string]any{"roles": []any{"admin", "customer"}, "role": "admin"},
+			"email_verified": true,
+			"created_at":     "2026-12-12T10:00:00Z",
+		},
+	}
+	sbUsers, err := svc.ListSupabaseUsers(ctx, "user-1", "proj-1", "abcdefghijklmnop")
+	if err != nil || len(sbUsers) != 1 || sbUsers[0].Email != "alice@example.com" || len(sbUsers[0].Roles) != 2 {
+		t.Fatalf("unexpected ListSupabaseUsers: %+v err=%v", sbUsers, err)
+	}
+	updatedUser, err := svc.UpdateSupabaseUserRoles(ctx, "user-1", "proj-1", "abcdefghijklmnop", "11111111-1111-4111-8111-111111111111", []string{"admin", "staff"})
+	if err != nil || updatedUser.ID != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("UpdateSupabaseUserRoles failed: %+v err=%v", updatedUser, err)
+	}
+	if !strings.Contains(api.lastSQL, `["admin","staff"]`) {
+		t.Fatalf("expected roles JSON in SQL, got %q", api.lastSQL)
+	}
+	if _, err := svc.UpdateSupabaseUserRoles(ctx, "user-1", "proj-1", "abcdefghijklmnop", "not-a-uuid", []string{"admin"}); err == nil {
+		t.Fatalf("expected error for invalid UUID")
 	}
 
 	// 10. Reject invalid project ref (SSRF / path traversal guard).

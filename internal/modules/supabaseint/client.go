@@ -73,6 +73,7 @@ type ManagementAPI interface {
 	GetAuthConfig(ctx context.Context, accessToken, projectRef string) (*AuthConfig, error)
 	UpdateAuthConfig(ctx context.Context, accessToken, projectRef string, uriAllowList string) error
 	PatchAuthConfig(ctx context.Context, accessToken, projectRef string, patch map[string]any) error
+	RunSQL(ctx context.Context, accessToken, projectRef, query string) ([]map[string]any, error)
 }
 
 // Client is the HTTP implementation of ManagementAPI.
@@ -267,4 +268,13 @@ func (c *Client) UpdateAuthConfig(ctx context.Context, accessToken, projectRef s
 func (c *Client) PatchAuthConfig(ctx context.Context, accessToken, projectRef string, patch map[string]any) error {
 	path := "/v1/projects/" + url.PathEscape(projectRef) + "/config/auth"
 	return c.doJSON(ctx, http.MethodPatch, path, accessToken, patch, nil)
+}
+
+func (c *Client) RunSQL(ctx context.Context, accessToken, projectRef, query string) ([]map[string]any, error) {
+	path := "/v1/projects/" + url.PathEscape(projectRef) + "/database/query"
+	var rows []map[string]any
+	if err := c.doJSON(ctx, http.MethodPost, path, accessToken, map[string]string{"query": query}, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }

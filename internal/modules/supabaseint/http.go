@@ -29,6 +29,8 @@ type Manager interface {
 	LinkProject(ctx context.Context, userID, projectID, projectRef string, configureRedirects bool) (LinkResult, error)
 	GetEmailBranding(ctx context.Context, userID, projectID, explicitRef string) (EmailBrandingConfig, error)
 	UpdateEmailBranding(ctx context.Context, userID, projectID string, in UpdateEmailBrandingInput) (EmailBrandingConfig, error)
+	ListSupabaseUsers(ctx context.Context, userID, projectID, explicitRef string) ([]SupabaseUserSummary, error)
+	UpdateSupabaseUserRoles(ctx context.Context, userID, projectID, explicitRef, targetUserID string, rawRoles []string) (SupabaseUserSummary, error)
 }
 
 // Handler serves Supabase OAuth & project-linking routes.
@@ -72,6 +74,20 @@ func (h *Handler) RegisterRoutes(r *httpx.Router) {
 		"projectid",
 		authz.PermProjectSettings,
 		h.UpdateEmailConfig,
+	)
+	r.Project(
+		fiber.MethodGet,
+		"/projects/:projectid/integrations/supabase/users",
+		"projectid",
+		authz.PermProjectSettings,
+		h.ListUsers,
+	)
+	r.Project(
+		fiber.MethodPatch,
+		"/projects/:projectid/integrations/supabase/users/:userId/roles",
+		"projectid",
+		authz.PermProjectSettings,
+		h.UpdateUserRoles,
 	)
 }
 
@@ -336,4 +352,43 @@ func (h *Handler) UpdateEmailConfig(c fiber.Ctx) error {
 		return sendSupabaseError(c, err)
 	}
 	return utils.SendJSON(c, fiber.StatusOK, cfg)
+}
+
+func (h *Handler) ListUsers(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	projectID := c.Params("projectid")
+	projectRef := strings.TrimSpace(c.Query("projectRef"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	users, err := h.manager.ListSupabaseUsers(ctx, userID, projectID, projectRef)
+	if err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"users": users})
+}
+
+func (h *Handler) UpdateUserRoles(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	var req struct {
+		ProjectRef string   `json:"projectRef"`
+		Roles      []string `json:"roles"`
+	}
+	if err := c.Bind().Body(&req); err != nil {
+		return err
+	}
+	projectID := c.Params("projectid")
+	targetUserID := c.Params("userId")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	updated, err := h.manager.UpdateSupabaseUserRoles(ctx, userID, projectID, req.ProjectRef, targetUserID, req.Roles)
+	if err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"user": updated})
 }
