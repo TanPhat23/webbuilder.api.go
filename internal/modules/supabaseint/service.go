@@ -7,9 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +86,34 @@ type LinkResult struct {
 	SupabaseAnonKey        string   `json:"supabaseAnonKey"`
 	RedirectURLsConfigured []string `json:"redirectUrlsConfigured,omitempty"`
 	RedirectURLWarning     string   `json:"redirectUrlWarning,omitempty"`
+}
+
+// EmailBrandingConfig is the sanitized Supabase Auth SMTP & email confirmation state.
+// SMTP password is never returned.
+type EmailBrandingConfig struct {
+	ProjectRef               string `json:"projectRef"`
+	RequireEmailConfirmation bool   `json:"requireEmailConfirmation"`
+	CustomSMTPConfigured     bool   `json:"customSmtpConfigured"`
+	SMTPHost                 string `json:"smtpHost"`
+	SMTPPort                 string `json:"smtpPort"`
+	SMTPUser                 string `json:"smtpUser"`
+	SMTPAdminEmail           string `json:"smtpAdminEmail"`
+	SMTPSenderName           string `json:"smtpSenderName"`
+	ConfirmationSubject      string `json:"confirmationSubject"`
+}
+
+// UpdateEmailBrandingInput updates Supabase Auth email confirmation, custom SMTP, and white-label templates.
+type UpdateEmailBrandingInput struct {
+	ProjectRef               string `json:"projectRef"`
+	RequireEmailConfirmation *bool  `json:"requireEmailConfirmation"`
+	SMTPHost                 string `json:"smtpHost"`
+	SMTPPort                 string `json:"smtpPort"`
+	SMTPUser                 string `json:"smtpUser"`
+	SMTPPass                 string `json:"smtpPass"`
+	SMTPAdminEmail           string `json:"smtpAdminEmail"`
+	SMTPSenderName           string `json:"smtpSenderName"`
+	ConfirmationSubject      string `json:"confirmationSubject"`
+	ApplyWhiteLabelTemplates *bool  `json:"applyWhiteLabelTemplates"`
 }
 
 // CallbackOutcome carries the result of completing an OAuth callback.
@@ -584,4 +615,210 @@ func (s *Service) LinkProject(
 	}
 
 	return result, nil
+}
+
+func extractSupabaseRefFromProject(project *models.Project) string {
+	if project == nil || project.AuthConfig == nil {
+		return ""
+	}
+	var cfg models.ProjectAuthConfig
+	if err := json.Unmarshal(*project.AuthConfig, &cfg); err != nil {
+		return ""
+	}
+	parsed, err := url.Parse(strings.TrimSpace(cfg.SupabaseURL))
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	idx := strings.IndexByte(host, '.')
+	if idx <= 0 {
+		return ""
+	}
+	ref := host[:idx]
+	if !validProjectRefRe.MatchString(ref) {
+		return ""
+	}
+	return ref
+}
+
+func whiteLabelEmailTemplate(brand, heading, bodyCopy, ctaLabel string) string {
+	safeBrand := html.EscapeString(brand)
+	return fmt.Sprintf(`<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#18181b;">
+  <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #e4e4e7;overflow:hidden;">
+    <tr>
+      <td style="padding:32px 28px;">
+        <h1 style="margin:0 0 12px;font-size:20px;font-weight:600;color:#09090b;">%s</h1>
+        <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#3f3f46;">%s</p>
+        <p style="margin:0 0 24px;">
+          <a href="{{ .ConfirmationURL }}" style="display:inline-block;background-color:#18181b;color:#ffffff;font-size:14px;font-weight:500;text-decoration:none;padding:10px 20px;border-radius:8px;">%s</a>
+        </p>
+        <p style="margin:0;font-size:12px;line-height:1.5;color:#71717a;">
+          If you did not request this email from %s, you can safely ignore it.
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`, heading, bodyCopy, ctaLabel, safeBrand)
+}
+
+func (s *Service) resolveProjectAndRef(ctx context.Context, userID, projectID, explicitRef string) (*models.Project, string, error) {
+	var project *models.Project
+	if s.projects != nil && projectID != "" {
+		if p, err := s.projects.GetByID(ctx, projectID, userID); err == nil {
+			project = p
+		}
+	}
+	ref := strings.ToLower(strings.TrimSpace(explicitRef))
+	if ref == "" {
+		ref = extractSupabaseRefFromProject(project)
+	}
+	if !validProjectRefRe.MatchString(ref) {
+		return project, "", ErrInvalidProjectRef
+	}
+	return project, ref, nil
+}
+
+// GetEmailBranding reads the current email confirmation and custom SMTP settings from Supabase Auth.
+func (s *Service) GetEmailBranding(ctx context.Context, userID, projectID, explicitRef string) (EmailBrandingConfig, error) {
+	project, ref, err := s.resolveProjectAndRef(ctx, userID, projectID, explicitRef)
+	if err != nil {
+		return EmailBrandingConfig{}, err
+	}
+	accessToken, err := s.validAccessToken(ctx, userID)
+	if err != nil {
+		return EmailBrandingConfig{}, err
+	}
+	authCfg, err := s.api.GetAuthConfig(ctx, accessToken, ref)
+	if err != nil {
+		return EmailBrandingConfig{}, err
+	}
+	senderName := strings.TrimSpace(authCfg.SMTPSenderName)
+	if senderName == "" && project != nil {
+		senderName = strings.TrimSpace(project.Name)
+	}
+	subject := strings.TrimSpace(authCfg.MailerSubjectsConfirmation)
+	if subject == "" && senderName != "" {
+		subject = fmt.Sprintf("Confirm your email for %s", senderName)
+	}
+	return EmailBrandingConfig{
+		ProjectRef:               ref,
+		RequireEmailConfirmation: !authCfg.MailerAutoconfirm,
+		CustomSMTPConfigured:     strings.TrimSpace(authCfg.SMTPHost) != "",
+		SMTPHost:                 strings.TrimSpace(authCfg.SMTPHost),
+		SMTPPort:                 strings.TrimSpace(authCfg.SMTPPort),
+		SMTPUser:                 strings.TrimSpace(authCfg.SMTPUser),
+		SMTPAdminEmail:           strings.TrimSpace(authCfg.SMTPAdminEmail),
+		SMTPSenderName:           senderName,
+		ConfirmationSubject:      subject,
+	}, nil
+}
+
+// UpdateEmailBranding configures Supabase Auth email confirmation, custom SMTP, and white-label templates.
+func (s *Service) UpdateEmailBranding(ctx context.Context, userID, projectID string, in UpdateEmailBrandingInput) (EmailBrandingConfig, error) {
+	project, ref, err := s.resolveProjectAndRef(ctx, userID, projectID, in.ProjectRef)
+	if err != nil {
+		return EmailBrandingConfig{}, err
+	}
+	accessToken, err := s.validAccessToken(ctx, userID)
+	if err != nil {
+		return EmailBrandingConfig{}, err
+	}
+
+	patch := map[string]any{}
+	if in.RequireEmailConfirmation != nil {
+		patch["mailer_autoconfirm"] = !*in.RequireEmailConfirmation
+	}
+
+	smtpHost := strings.TrimSpace(in.SMTPHost)
+	smtpPort := strings.TrimSpace(in.SMTPPort)
+	smtpUser := strings.TrimSpace(in.SMTPUser)
+	smtpAdminEmail := strings.TrimSpace(in.SMTPAdminEmail)
+	smtpSenderName := strings.TrimSpace(in.SMTPSenderName)
+	if smtpSenderName == "" && project != nil {
+		smtpSenderName = strings.TrimSpace(project.Name)
+	}
+
+	if smtpHost != "" {
+		if len(smtpHost) > 255 || strings.ContainsAny(smtpHost, " \t\r\n") {
+			return EmailBrandingConfig{}, &CodedError{
+				Status: 400,
+				Code:   "invalid_smtp_host",
+				Detail: "SMTP host must be a valid hostname.",
+			}
+		}
+		if smtpPort == "" {
+			smtpPort = "587"
+		}
+		portNum, convErr := strconv.Atoi(smtpPort)
+		if convErr != nil || portNum < 1 || portNum > 65535 {
+			return EmailBrandingConfig{}, &CodedError{
+				Status: 400,
+				Code:   "invalid_smtp_port",
+				Detail: "SMTP port must be a number between 1 and 65535.",
+			}
+		}
+		if smtpAdminEmail == "" || !strings.Contains(smtpAdminEmail, "@") || len(smtpAdminEmail) > 320 {
+			return EmailBrandingConfig{}, &CodedError{
+				Status: 400,
+				Code:   "invalid_smtp_admin_email",
+				Detail: "Sender email address is required when configuring custom SMTP.",
+			}
+		}
+		patch["smtp_host"] = smtpHost
+		patch["smtp_port"] = strconv.Itoa(portNum)
+		patch["smtp_user"] = smtpUser
+		patch["smtp_admin_email"] = smtpAdminEmail
+		if smtpSenderName != "" {
+			patch["smtp_sender_name"] = smtpSenderName
+		}
+		if in.SMTPPass != "" {
+			patch["smtp_pass"] = in.SMTPPass
+		}
+	}
+
+	brand := smtpSenderName
+	if brand == "" {
+		brand = "your account"
+	}
+	confirmSubject := strings.TrimSpace(in.ConfirmationSubject)
+	if confirmSubject == "" {
+		confirmSubject = fmt.Sprintf("Confirm your email for %s", brand)
+	}
+	patch["mailer_subjects_confirmation"] = confirmSubject
+
+	applyTemplates := true
+	if in.ApplyWhiteLabelTemplates != nil {
+		applyTemplates = *in.ApplyWhiteLabelTemplates
+	}
+	if applyTemplates {
+		safeBrand := html.EscapeString(brand)
+		patch["mailer_templates_confirmation_content"] = whiteLabelEmailTemplate(
+			brand,
+			"Confirm your email address",
+			fmt.Sprintf("Thanks for signing up for <strong>%s</strong>. Click the button below to confirm your email address.", safeBrand),
+			"Confirm email address",
+		)
+		patch["mailer_subjects_recovery"] = fmt.Sprintf("Reset your password for %s", brand)
+		patch["mailer_templates_recovery_content"] = whiteLabelEmailTemplate(
+			brand,
+			"Reset your password",
+			fmt.Sprintf("We received a request to reset your password for <strong>%s</strong>. Click the button below to choose a new password.", safeBrand),
+			"Reset password",
+		)
+		patch["mailer_subjects_magic_link"] = fmt.Sprintf("Your sign-in link for %s", brand)
+		patch["mailer_templates_magic_link_content"] = whiteLabelEmailTemplate(
+			brand,
+			"Sign in to "+safeBrand,
+			fmt.Sprintf("Click the button below to sign in to <strong>%s</strong>.", safeBrand),
+			"Sign in",
+		)
+	}
+
+	if err := s.api.PatchAuthConfig(ctx, accessToken, ref, patch); err != nil {
+		return EmailBrandingConfig{}, err
+	}
+	return s.GetEmailBranding(ctx, userID, projectID, ref)
 }

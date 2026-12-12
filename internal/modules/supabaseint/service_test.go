@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +46,7 @@ type fakeAPI struct {
 	keys           []APIKey
 	authCfg        *AuthConfig
 	updatedURIList string
+	lastPatch      map[string]any
 	refreshCalls   int
 }
 
@@ -75,6 +77,35 @@ func (f *fakeAPI) GetAuthConfig(_ context.Context, _, _ string) (*AuthConfig, er
 
 func (f *fakeAPI) UpdateAuthConfig(_ context.Context, _, _ string, uriAllowList string) error {
 	f.updatedURIList = uriAllowList
+	return nil
+}
+
+func (f *fakeAPI) PatchAuthConfig(_ context.Context, _, _ string, patch map[string]any) error {
+	f.lastPatch = patch
+	if f.authCfg == nil {
+		f.authCfg = &AuthConfig{}
+	}
+	if v, ok := patch["mailer_autoconfirm"].(bool); ok {
+		f.authCfg.MailerAutoconfirm = v
+	}
+	if v, ok := patch["smtp_host"].(string); ok {
+		f.authCfg.SMTPHost = v
+	}
+	if v, ok := patch["smtp_port"].(string); ok {
+		f.authCfg.SMTPPort = v
+	}
+	if v, ok := patch["smtp_user"].(string); ok {
+		f.authCfg.SMTPUser = v
+	}
+	if v, ok := patch["smtp_admin_email"].(string); ok {
+		f.authCfg.SMTPAdminEmail = v
+	}
+	if v, ok := patch["smtp_sender_name"].(string); ok {
+		f.authCfg.SMTPSenderName = v
+	}
+	if v, ok := patch["mailer_subjects_confirmation"].(string); ok {
+		f.authCfg.MailerSubjectsConfirmation = v
+	}
 	return nil
 }
 
@@ -203,12 +234,34 @@ func TestOAuthFlowAndProjectLinking(t *testing.T) {
 		t.Fatalf("expected 1 refresh call, got %d", api.refreshCalls)
 	}
 
-	// 9. Reject invalid project ref (SSRF / path traversal guard).
+	// 9. White-label SMTP & email confirmation update.
+	reqConfirm := true
+	emailCfg, err := svc.UpdateEmailBranding(ctx, "user-1", "proj-1", UpdateEmailBrandingInput{
+		ProjectRef:               "abcdefghijklmnop",
+		RequireEmailConfirmation: &reqConfirm,
+		SMTPHost:                 "smtp.resend.com",
+		SMTPPort:                 "587",
+		SMTPUser:                 "resend",
+		SMTPPass:                 "re_secret_123",
+		SMTPAdminEmail:           "hello@stride.shop",
+		SMTPSenderName:           "Stride Footwear",
+	})
+	if err != nil {
+		t.Fatalf("UpdateEmailBranding failed: %v", err)
+	}
+	if !emailCfg.RequireEmailConfirmation || !emailCfg.CustomSMTPConfigured || emailCfg.SMTPHost != "smtp.resend.com" {
+		t.Fatalf("unexpected emailCfg: %+v", emailCfg)
+	}
+	if tpl, _ := api.lastPatch["mailer_templates_confirmation_content"].(string); !strings.Contains(tpl, "Stride Footwear") || strings.Contains(strings.ToLower(tpl), "supabase") || strings.Contains(strings.ToLower(tpl), "webbuilder") {
+		t.Fatalf("confirmation template leaked infra or missed brand: %q", tpl)
+	}
+
+	// 10. Reject invalid project ref (SSRF / path traversal guard).
 	if _, err := svc.LinkProject(ctx, "user-1", "proj-1", "../evil", false); !errors.Is(err, ErrInvalidProjectRef) {
 		t.Fatalf("expected ErrInvalidProjectRef, got %v", err)
 	}
 
-	// 10. Disconnect clears stored tokens.
+	// 11. Disconnect clears stored tokens.
 	if err := svc.Disconnect(ctx, "user-1"); err != nil {
 		t.Fatalf("Disconnect failed: %v", err)
 	}

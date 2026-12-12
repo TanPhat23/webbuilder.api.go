@@ -14,10 +14,13 @@ type SiteUser struct {
 	Email        string          `gorm:"column:Email;type:varchar(320);not null" json:"email"`
 	Name         string          `gorm:"column:Name;type:varchar(160);not null;default:''" json:"name"`
 	PasswordHash string          `gorm:"column:PasswordHash;type:varchar(255);not null" json:"-"`
-	Roles        json.RawMessage `gorm:"column:Roles;type:jsonb;not null;default:'[\"customer\"]'" json:"roles"`
-	TokenVersion int             `gorm:"column:TokenVersion;not null;default:1" json:"-"`
-	CreatedAt    time.Time       `gorm:"column:CreatedAt;autoCreateTime" json:"createdAt"`
-	UpdatedAt    time.Time       `gorm:"column:UpdatedAt;autoUpdateTime" json:"updatedAt"`
+	Roles                      json.RawMessage `gorm:"column:Roles;type:jsonb;not null;default:'[\"customer\"]'" json:"roles"`
+	TokenVersion               int             `gorm:"column:TokenVersion;not null;default:1" json:"-"`
+	EmailVerifiedAt            *time.Time      `gorm:"column:EmailVerifiedAt" json:"emailVerifiedAt,omitempty"`
+	EmailVerificationTokenHash *string         `gorm:"column:EmailVerificationTokenHash;type:varchar(128)" json:"-"`
+	EmailVerificationExpiresAt *time.Time      `gorm:"column:EmailVerificationExpiresAt" json:"-"`
+	CreatedAt                  time.Time       `gorm:"column:CreatedAt;autoCreateTime" json:"createdAt"`
+	UpdatedAt                  time.Time       `gorm:"column:UpdatedAt;autoUpdateTime" json:"updatedAt"`
 }
 
 func (SiteUser) TableName() string {

@@ -2,9 +2,15 @@ package siteauthmod
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,12 +29,13 @@ import (
 )
 
 const (
-	maxAuthBodyBytes  = 16 << 10
-	maxPasswordBytes  = 72 // bcrypt hard limit
-	maxNameChars      = 160
-	rateLimitWindow   = time.Minute
-	rateLimitMaxReqs  = 15
-	rateLimitMaxKeys  = 10_000
+	maxAuthBodyBytes           = 16 << 10
+	maxPasswordBytes           = 72 // bcrypt hard limit
+	maxNameChars               = 160
+	rateLimitWindow            = time.Minute
+	rateLimitMaxReqs           = 15
+	rateLimitMaxKeys           = 10_000
+	emailVerificationTokenTTL  = 24 * time.Hour
 )
 
 var (
@@ -80,21 +87,28 @@ func (l *authRateLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
-// SiteUserView is the public JSON representation of a site user (never includes PasswordHash).
-type SiteUserView struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	Name      string    `json:"name,omitempty"`
-	Role      string    `json:"role,omitempty"`
-	Roles     []string  `json:"roles"`
-	CreatedAt time.Time `json:"createdAt"`
+// SiteEmailSender sends white-labeled transactional auth emails for a site.
+type SiteEmailSender interface {
+	SendSiteConfirmationEmail(to, siteName, confirmLink string) error
 }
 
-// AuthResult is returned by signup/login.
+// SiteUserView is the public JSON representation of a site user (never includes PasswordHash).
+type SiteUserView struct {
+	ID            string    `json:"id"`
+	Email         string    `json:"email"`
+	Name          string    `json:"name,omitempty"`
+	Role          string    `json:"role,omitempty"`
+	Roles         []string  `json:"roles"`
+	EmailVerified bool      `json:"emailVerified"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// AuthResult is returned by signup/login/verify-email.
 type AuthResult struct {
-	User        SiteUserView `json:"user"`
-	AccessToken string       `json:"accessToken"`
-	ExpiresIn   int          `json:"expiresIn"`
+	User                 SiteUserView `json:"user"`
+	AccessToken          string       `json:"accessToken,omitempty"`
+	ExpiresIn            int          `json:"expiresIn,omitempty"`
+	ConfirmationRequired bool         `json:"confirmationRequired,omitempty"`
 }
 
 // Module provides built-in site-visitor authentication and user management.
@@ -103,6 +117,7 @@ type Module struct {
 	projects httpx.PublicProjectGetter
 	visitors httpx.SiteVisitorResolver
 	limiter  *authRateLimiter
+	mailer   SiteEmailSender
 }
 
 // New constructs the native site-auth module.
@@ -116,6 +131,12 @@ func New(db *gorm.DB, projects httpx.PublicProjectGetter) *Module {
 		Projects:       projects,
 		NativeVerifier: m.VerifyNativeUser,
 	}
+	return m
+}
+
+// WithMailer configures the transactional email sender used for email confirmation.
+func (m *Module) WithMailer(mailer SiteEmailSender) *Module {
+	m.mailer = mailer
 	return m
 }
 
@@ -150,6 +171,8 @@ func (m *Module) RegisterRoutes(r *httpx.Router) {
 	pub := "/public/projects/:projectId/site-auth"
 	r.Public(fiber.MethodPost, pub+"/signup", m.Signup)
 	r.Public(fiber.MethodPost, pub+"/login", m.Login)
+	r.Public(fiber.MethodPost, pub+"/verify-email", m.VerifyEmail)
+	r.Public(fiber.MethodPost, pub+"/resend-verification", m.ResendVerification)
 	r.Public(fiber.MethodGet, pub+"/me", m.Me)
 	r.Public(fiber.MethodPatch, pub+"/me", m.UpdateMe)
 	r.Public(fiber.MethodPost, pub+"/change-password", m.ChangePassword)
@@ -184,22 +207,72 @@ func (m *Module) checkBodyAndRateLimit(c fiber.Ctx, projectID, action string) bo
 
 var errNativeAuthDisabled = errors.New("built-in authentication is not enabled for this site")
 
-func (m *Module) ensureNativeAuthEnabled(ctx context.Context, projectID string) error {
+func (m *Module) loadNativeAuthProject(ctx context.Context, projectID string) (models.Project, models.ProjectAuthConfig, error) {
 	var proj models.Project
-	if err := m.db.WithContext(ctx).Select(`"Id"`, `"AuthConfig"`).Where(`"Id" = ?`, projectID).First(&proj).Error; err != nil {
-		return err
+	if err := m.db.WithContext(ctx).
+		Select(`"Id"`, `"Name"`, `"AuthConfig"`, `"Subdomain"`, `"CustomDomain"`).
+		Where(`"Id" = ?`, projectID).
+		First(&proj).Error; err != nil {
+		return models.Project{}, models.ProjectAuthConfig{}, err
 	}
 	if proj.AuthConfig == nil {
-		return errNativeAuthDisabled
+		return models.Project{}, models.ProjectAuthConfig{}, errNativeAuthDisabled
 	}
 	var cfg models.ProjectAuthConfig
 	if err := json.Unmarshal(*proj.AuthConfig, &cfg); err != nil {
-		return errNativeAuthDisabled
+		return models.Project{}, models.ProjectAuthConfig{}, errNativeAuthDisabled
 	}
 	if strings.ToLower(strings.TrimSpace(cfg.Provider)) != "webbuilder" {
-		return errNativeAuthDisabled
+		return models.Project{}, models.ProjectAuthConfig{}, errNativeAuthDisabled
 	}
-	return nil
+	return proj, cfg, nil
+}
+
+func generateVerificationToken() (raw string, hashHex string, err error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(buf)
+	sum := sha256.Sum256([]byte(raw))
+	return raw, hex.EncodeToString(sum[:]), nil
+}
+
+func hashVerificationToken(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:])
+}
+
+func buildConfirmationLink(callbackURL string, proj models.Project, rawToken string) string {
+	if trimmed := strings.TrimSpace(callbackURL); trimmed != "" {
+		if parsed, err := url.Parse(trimmed); err == nil &&
+			(parsed.Scheme == "https" || parsed.Scheme == "http") &&
+			parsed.User == nil &&
+			parsed.Host != "" &&
+			parsed.Path == "/api/site-auth/callback" {
+			q := parsed.Query()
+			q.Set("projectId", proj.ID)
+			q.Set("token", rawToken)
+			q.Set("type", "native_signup")
+			parsed.RawQuery = q.Encode()
+			parsed.Fragment = ""
+			return parsed.String()
+		}
+	}
+	base := ""
+	if proj.CustomDomain != nil && strings.TrimSpace(*proj.CustomDomain) != "" {
+		base = "https://" + strings.TrimSpace(*proj.CustomDomain)
+	} else if proj.Subdomain != nil && strings.TrimSpace(*proj.Subdomain) != "" && strings.TrimSpace(os.Getenv("SITE_ROOT_DOMAIN")) != "" {
+		root := strings.TrimPrefix(strings.TrimSpace(os.Getenv("SITE_ROOT_DOMAIN")), ".")
+		base = "https://" + strings.TrimSpace(*proj.Subdomain) + "." + root
+	} else if sitesBase := strings.TrimRight(strings.TrimSpace(os.Getenv("SITES_BASE_URL")), "/"); sitesBase != "" {
+		base = sitesBase
+	}
+	q := url.Values{}
+	q.Set("projectId", proj.ID)
+	q.Set("token", rawToken)
+	q.Set("type", "native_signup")
+	return base + "/api/site-auth/callback?" + q.Encode()
 }
 
 func toSiteUserView(u models.SiteUser) SiteUserView {
@@ -209,12 +282,13 @@ func toSiteUserView(u models.SiteUser) SiteUserView {
 		primaryRole = roles[0]
 	}
 	return SiteUserView{
-		ID:        u.ID,
-		Email:     u.Email,
-		Name:      u.Name,
-		Role:      primaryRole,
-		Roles:     roles,
-		CreatedAt: u.CreatedAt,
+		ID:            u.ID,
+		Email:         u.Email,
+		Name:          u.Name,
+		Role:          primaryRole,
+		Roles:         roles,
+		EmailVerified: u.EmailVerifiedAt != nil,
+		CreatedAt:     u.CreatedAt,
 	}
 }
 
@@ -292,9 +366,10 @@ func (m *Module) Signup(c fiber.Ctx) error {
 		return nil
 	}
 	var body struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		Name     string `json:"name"`
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		Name        string `json:"name"`
+		CallbackURL string `json:"callbackUrl"`
 	}
 	if err := c.Bind().Body(&body); err != nil {
 		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid request body"})
@@ -310,9 +385,10 @@ func (m *Module) Signup(c fiber.Ctx) error {
 	if len(name) > maxNameChars {
 		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Name must be 160 characters or fewer"})
 	}
-	if err := m.ensureNativeAuthEnabled(c.RequestCtx(), projectID); err != nil {
+	proj, cfg, err := m.loadNativeAuthProject(c.RequestCtx(), projectID)
+	if err != nil {
 		if errors.Is(err, errNativeAuthDisabled) {
-			return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Built-in authentication is not enabled for this site"})
+			return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Authentication is not enabled for this site"})
 		}
 		return utils.SendJSON(c, http.StatusNotFound, fiber.Map{"error": "Project not found"})
 	}
@@ -332,6 +408,7 @@ func (m *Module) Signup(c fiber.Ctx) error {
 		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to create account"})
 	}
 	rolesJSON, _ := json.Marshal([]string{"customer"})
+	now := time.Now()
 	user := models.SiteUser{
 		ID:           uuid.Must(uuid.NewV7()).String(),
 		ProjectID:    projectID,
@@ -341,12 +418,41 @@ func (m *Module) Signup(c fiber.Ctx) error {
 		Roles:        rolesJSON,
 		TokenVersion: 1,
 	}
+
+	var rawVerifyToken string
+	if cfg.RequireEmailConfirmation {
+		rawTok, tokHash, tokErr := generateVerificationToken()
+		if tokErr != nil {
+			return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to create account"})
+		}
+		rawVerifyToken = rawTok
+		exp := now.Add(emailVerificationTokenTTL)
+		user.EmailVerificationTokenHash = &tokHash
+		user.EmailVerificationExpiresAt = &exp
+	} else {
+		user.EmailVerifiedAt = &now
+	}
+
 	if err := m.db.WithContext(c.RequestCtx()).Create(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(err.Error(), "23505") {
 			return utils.SendJSON(c, http.StatusConflict, fiber.Map{"error": "Unable to create account with this email"})
 		}
 		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to create account"})
 	}
+
+	if cfg.RequireEmailConfirmation {
+		if m.mailer != nil {
+			confirmLink := buildConfirmationLink(body.CallbackURL, proj, rawVerifyToken)
+			if sendErr := m.mailer.SendSiteConfirmationEmail(user.Email, proj.Name, confirmLink); sendErr != nil {
+				return utils.SendJSON(c, http.StatusBadGateway, fiber.Map{"error": "Account created, but we could not send the confirmation email. Please try resending."})
+			}
+		}
+		return utils.SendJSON(c, http.StatusCreated, AuthResult{
+			User:                 toSiteUserView(user),
+			ConfirmationRequired: true,
+		})
+	}
+
 	res, err := issueTokenForUser(user)
 	if err != nil {
 		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to initialize session"})
@@ -373,9 +479,10 @@ func (m *Module) Login(c fiber.Ctx) error {
 	if email == "" || body.Password == "" || len(body.Password) > maxPasswordBytes {
 		return utils.SendJSON(c, http.StatusUnauthorized, fiber.Map{"error": "Invalid email or password"})
 	}
-	if err := m.ensureNativeAuthEnabled(c.RequestCtx(), projectID); err != nil {
+	_, cfg, err := m.loadNativeAuthProject(c.RequestCtx(), projectID)
+	if err != nil {
 		if errors.Is(err, errNativeAuthDisabled) {
-			return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Built-in authentication is not enabled for this site"})
+			return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Authentication is not enabled for this site"})
 		}
 		return utils.SendJSON(c, http.StatusNotFound, fiber.Map{"error": "Project not found"})
 	}
@@ -390,12 +497,134 @@ func (m *Module) Login(c fiber.Ctx) error {
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(body.Password)); err != nil {
 		return utils.SendJSON(c, http.StatusUnauthorized, fiber.Map{"error": "Invalid email or password"})
 	}
+	if cfg.RequireEmailConfirmation && user.EmailVerifiedAt == nil {
+		return utils.SendJSON(c, http.StatusForbidden, fiber.Map{
+			"error": "Please confirm your email address before signing in.",
+			"code":  "email_not_confirmed",
+		})
+	}
 
 	res, err := issueTokenForUser(user)
 	if err != nil {
 		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to initialize session"})
 	}
 	return utils.SendJSON(c, http.StatusOK, res)
+}
+
+func (m *Module) VerifyEmail(c fiber.Ctx) error {
+	if !m.requireDB(c) {
+		return nil
+	}
+	projectID := strings.TrimSpace(c.Params("projectId"))
+	if !m.checkBodyAndRateLimit(c, projectID, "verify-email") {
+		return nil
+	}
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := c.Bind().Body(&body); err != nil {
+		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid request body"})
+	}
+	rawToken := strings.TrimSpace(body.Token)
+	if len(rawToken) < 16 || len(rawToken) > 256 {
+		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid or expired confirmation link"})
+	}
+	if _, _, err := m.loadNativeAuthProject(c.RequestCtx(), projectID); err != nil {
+		if errors.Is(err, errNativeAuthDisabled) {
+			return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Authentication is not enabled for this site"})
+		}
+		return utils.SendJSON(c, http.StatusNotFound, fiber.Map{"error": "Project not found"})
+	}
+
+	tokenHash := hashVerificationToken(rawToken)
+	var user models.SiteUser
+	if err := m.db.WithContext(c.RequestCtx()).
+		Where(`"ProjectId" = ? AND "EmailVerificationTokenHash" = ?`, projectID, tokenHash).
+		First(&user).Error; err != nil {
+		return utils.SendJSON(c, http.StatusUnauthorized, fiber.Map{"error": "Confirmation link is invalid or has already been used"})
+	}
+	now := time.Now()
+	if user.EmailVerificationExpiresAt == nil || now.After(*user.EmailVerificationExpiresAt) {
+		return utils.SendJSON(c, http.StatusUnauthorized, fiber.Map{"error": "Confirmation link has expired. Please request a new one."})
+	}
+
+	if err := m.db.WithContext(c.RequestCtx()).Model(&user).Updates(map[string]any{
+		"EmailVerifiedAt":            now,
+		"EmailVerificationTokenHash": nil,
+		"EmailVerificationExpiresAt": nil,
+	}).Error; err != nil {
+		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to confirm email"})
+	}
+	user.EmailVerifiedAt = &now
+	user.EmailVerificationTokenHash = nil
+	user.EmailVerificationExpiresAt = nil
+
+	res, err := issueTokenForUser(user)
+	if err != nil {
+		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Email confirmed, but session could not be initialized"})
+	}
+	return utils.SendJSON(c, http.StatusOK, res)
+}
+
+func (m *Module) ResendVerification(c fiber.Ctx) error {
+	if !m.requireDB(c) {
+		return nil
+	}
+	projectID := strings.TrimSpace(c.Params("projectId"))
+	if !m.checkBodyAndRateLimit(c, projectID, "resend-verification") {
+		return nil
+	}
+	var body struct {
+		Email       string `json:"email"`
+		CallbackURL string `json:"callbackUrl"`
+	}
+	if err := c.Bind().Body(&body); err != nil {
+		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Invalid request body"})
+	}
+	email := strings.ToLower(strings.TrimSpace(body.Email))
+	if !emailPattern.MatchString(email) || len(email) > 320 {
+		return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Please enter a valid email address"})
+	}
+	proj, cfg, err := m.loadNativeAuthProject(c.RequestCtx(), projectID)
+	if err != nil {
+		if errors.Is(err, errNativeAuthDisabled) {
+			return utils.SendJSON(c, http.StatusBadRequest, fiber.Map{"error": "Authentication is not enabled for this site"})
+		}
+		return utils.SendJSON(c, http.StatusNotFound, fiber.Map{"error": "Project not found"})
+	}
+	if !cfg.RequireEmailConfirmation {
+		return utils.SendJSON(c, http.StatusOK, fiber.Map{"ok": true})
+	}
+
+	var user models.SiteUser
+	if err := m.db.WithContext(c.RequestCtx()).
+		Where(`"ProjectId" = ? AND LOWER("Email") = ?`, projectID, email).
+		First(&user).Error; err != nil {
+		// Always return 200 to prevent account enumeration.
+		return utils.SendJSON(c, http.StatusOK, fiber.Map{"ok": true})
+	}
+	if user.EmailVerifiedAt != nil {
+		return utils.SendJSON(c, http.StatusOK, fiber.Map{"ok": true})
+	}
+
+	rawTok, tokHash, tokErr := generateVerificationToken()
+	if tokErr != nil {
+		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to generate confirmation link"})
+	}
+	exp := time.Now().Add(emailVerificationTokenTTL)
+	if err := m.db.WithContext(c.RequestCtx()).Model(&user).Updates(map[string]any{
+		"EmailVerificationTokenHash": tokHash,
+		"EmailVerificationExpiresAt": exp,
+	}).Error; err != nil {
+		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to send confirmation email"})
+	}
+	if m.mailer != nil {
+		confirmLink := buildConfirmationLink(body.CallbackURL, proj, rawTok)
+		if sendErr := m.mailer.SendSiteConfirmationEmail(user.Email, proj.Name, confirmLink); sendErr != nil {
+			return utils.SendJSON(c, http.StatusBadGateway, fiber.Map{"error": "Unable to send confirmation email right now"})
+		}
+	}
+	return utils.SendJSON(c, http.StatusOK, fiber.Map{"ok": true})
 }
 
 func (m *Module) resolveCurrentSiteUser(c fiber.Ctx) (models.SiteUser, bool) {
@@ -569,14 +798,16 @@ func (m *Module) CreateUser(c fiber.Ctx) error {
 		return utils.SendJSON(c, http.StatusInternalServerError, fiber.Map{"error": "Failed to create user"})
 	}
 	rolesJSON, _ := json.Marshal(roles)
+	now := time.Now()
 	user := models.SiteUser{
-		ID:           uuid.Must(uuid.NewV7()).String(),
-		ProjectID:    projectID,
-		Email:        email,
-		Name:         name,
-		PasswordHash: string(hash),
-		Roles:        rolesJSON,
-		TokenVersion: 1,
+		ID:              uuid.Must(uuid.NewV7()).String(),
+		ProjectID:       projectID,
+		Email:           email,
+		Name:            name,
+		PasswordHash:    string(hash),
+		Roles:           rolesJSON,
+		TokenVersion:    1,
+		EmailVerifiedAt: &now,
 	}
 	if err := m.db.WithContext(c.RequestCtx()).Create(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(err.Error(), "23505") {

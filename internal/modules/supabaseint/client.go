@@ -51,8 +51,16 @@ type APIKey struct {
 
 // AuthConfig represents the subset of /v1/projects/{ref}/config/auth we manage.
 type AuthConfig struct {
-	SiteURL      string `json:"site_url,omitempty"`
-	URIAllowList string `json:"uri_allow_list,omitempty"`
+	SiteURL                            string `json:"site_url,omitempty"`
+	URIAllowList                       string `json:"uri_allow_list,omitempty"`
+	MailerAutoconfirm                  bool   `json:"mailer_autoconfirm"`
+	SMTPHost                           string `json:"smtp_host,omitempty"`
+	SMTPPort                           string `json:"smtp_port,omitempty"`
+	SMTPUser                           string `json:"smtp_user,omitempty"`
+	SMTPAdminEmail                     string `json:"smtp_admin_email,omitempty"`
+	SMTPSenderName                     string `json:"smtp_sender_name,omitempty"`
+	MailerSubjectsConfirmation         string `json:"mailer_subjects_confirmation,omitempty"`
+	MailerTemplatesConfirmationContent string `json:"mailer_templates_confirmation_content,omitempty"`
 }
 
 // ManagementAPI abstracts calls to Supabase's OAuth & Management API for testability.
@@ -64,6 +72,7 @@ type ManagementAPI interface {
 	GetAPIKeys(ctx context.Context, accessToken, projectRef string) ([]APIKey, error)
 	GetAuthConfig(ctx context.Context, accessToken, projectRef string) (*AuthConfig, error)
 	UpdateAuthConfig(ctx context.Context, accessToken, projectRef string, uriAllowList string) error
+	PatchAuthConfig(ctx context.Context, accessToken, projectRef string, patch map[string]any) error
 }
 
 // Client is the HTTP implementation of ManagementAPI.
@@ -235,9 +244,12 @@ func (c *Client) GetAuthConfig(ctx context.Context, accessToken, projectRef stri
 }
 
 func (c *Client) UpdateAuthConfig(ctx context.Context, accessToken, projectRef string, uriAllowList string) error {
-	path := "/v1/projects/" + url.PathEscape(projectRef) + "/config/auth"
-	payload := map[string]string{
+	return c.PatchAuthConfig(ctx, accessToken, projectRef, map[string]any{
 		"uri_allow_list": uriAllowList,
-	}
-	return c.doJSON(ctx, http.MethodPatch, path, accessToken, payload, nil)
+	})
+}
+
+func (c *Client) PatchAuthConfig(ctx context.Context, accessToken, projectRef string, patch map[string]any) error {
+	path := "/v1/projects/" + url.PathEscape(projectRef) + "/config/auth"
+	return c.doJSON(ctx, http.MethodPatch, path, accessToken, patch, nil)
 }

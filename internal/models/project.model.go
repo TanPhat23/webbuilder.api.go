@@ -88,13 +88,14 @@ func normalizeOAuthProviders(raw []string) ([]string, error) {
 }
 
 type ProjectAuthConfig struct {
-	Provider          string   `json:"provider"`
-	SupabaseURL       string   `json:"supabaseUrl"`
-	SupabaseAnonKey   string   `json:"supabaseAnonKey"`
-	LoginPath         string   `json:"loginPath,omitempty"`
-	AfterLoginPath    string   `json:"afterLoginPath,omitempty"`
-	ResetPasswordPath string   `json:"resetPasswordPath,omitempty"`
-	OAuthProviders    []string `json:"oauthProviders,omitempty"`
+	Provider                 string   `json:"provider"`
+	SupabaseURL              string   `json:"supabaseUrl"`
+	SupabaseAnonKey          string   `json:"supabaseAnonKey"`
+	LoginPath                string   `json:"loginPath,omitempty"`
+	AfterLoginPath           string   `json:"afterLoginPath,omitempty"`
+	ResetPasswordPath        string   `json:"resetPasswordPath,omitempty"`
+	OAuthProviders           []string `json:"oauthProviders,omitempty"`
+	RequireEmailConfirmation bool     `json:"requireEmailConfirmation,omitempty"`
 }
 
 type Project struct {

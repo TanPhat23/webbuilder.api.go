@@ -209,6 +209,9 @@ func New(deps Deps) *App {
 		siteAuthDB = deps.AdminDB
 	}
 	siteAuthMod := siteauthmod.New(siteAuthDB, projectsMod.ProjectRepo())
+	if siteMailer, ok := deps.Email.(siteauthmod.SiteEmailSender); ok && siteMailer != nil {
+		siteAuthMod.WithMailer(siteMailer)
+	}
 	httpx.SetDefaultNativeVerifier(siteAuthMod.VerifyNativeUser)
 
 	closers = append(closers, webhooksMod.Close, commerceMod.Close)

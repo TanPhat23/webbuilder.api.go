@@ -27,6 +27,8 @@ type Manager interface {
 	Disconnect(ctx context.Context, userID string) error
 	ListProjects(ctx context.Context, userID string) ([]ProjectSummary, error)
 	LinkProject(ctx context.Context, userID, projectID, projectRef string, configureRedirects bool) (LinkResult, error)
+	GetEmailBranding(ctx context.Context, userID, projectID, explicitRef string) (EmailBrandingConfig, error)
+	UpdateEmailBranding(ctx context.Context, userID, projectID string, in UpdateEmailBrandingInput) (EmailBrandingConfig, error)
 }
 
 // Handler serves Supabase OAuth & project-linking routes.
@@ -56,6 +58,20 @@ func (h *Handler) RegisterRoutes(r *httpx.Router) {
 		"projectid",
 		authz.PermProjectSettings,
 		h.LinkProject,
+	)
+	r.Project(
+		fiber.MethodGet,
+		"/projects/:projectid/integrations/supabase/email-config",
+		"projectid",
+		authz.PermProjectSettings,
+		h.GetEmailConfig,
+	)
+	r.Project(
+		fiber.MethodPatch,
+		"/projects/:projectid/integrations/supabase/email-config",
+		"projectid",
+		authz.PermProjectSettings,
+		h.UpdateEmailConfig,
 	)
 }
 
@@ -285,4 +301,39 @@ func (h *Handler) LinkProject(c fiber.Ctx) error {
 		return sendSupabaseError(c, err)
 	}
 	return utils.SendJSON(c, fiber.StatusOK, res)
+}
+
+func (h *Handler) GetEmailConfig(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	projectID := c.Params("projectid")
+	projectRef := strings.TrimSpace(c.Query("projectRef"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cfg, err := h.manager.GetEmailBranding(ctx, userID, projectID, projectRef)
+	if err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, cfg)
+}
+
+func (h *Handler) UpdateEmailConfig(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	var req UpdateEmailBrandingInput
+	if err := c.Bind().Body(&req); err != nil {
+		return err
+	}
+	projectID := c.Params("projectid")
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cfg, err := h.manager.UpdateEmailBranding(ctx, userID, projectID, req)
+	if err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, cfg)
 }
