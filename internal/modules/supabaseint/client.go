@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -179,7 +180,12 @@ func (c *Client) doJSON(ctx context.Context, method, path, accessToken string, r
 	if resp.StatusCode == http.StatusUnauthorized {
 		return ErrTokenExpired
 	}
+	if resp.StatusCode == http.StatusForbidden {
+		log.Printf("[supabaseint] %s %s returned HTTP 403: %s", method, path, strings.TrimSpace(string(body)))
+		return ErrForbiddenScope
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		log.Printf("[supabaseint] %s %s returned HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body)))
 		return &CodedError{
 			Status: http.StatusBadGateway,
 			Code:   ErrUpstream.Code,

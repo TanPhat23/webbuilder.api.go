@@ -35,6 +35,11 @@ var (
 		Code:   "supabase_token_expired",
 		Detail: "Your Supabase connection expired; please reconnect",
 	}
+	ErrForbiddenScope = &CodedError{
+		Status: http.StatusForbidden,
+		Code:   "supabase_insufficient_scope",
+		Detail: "Supabase denied access (HTTP 403). In your Supabase OAuth App settings, enable Organizations (Read), Projects (Read), API Keys (Read), and Auth (Read & Write), then Disconnect and Reconnect.",
+	}
 	ErrInvalidState = &CodedError{
 		Status: http.StatusBadRequest,
 		Code:   "supabase_invalid_state",

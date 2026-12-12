@@ -82,7 +82,11 @@ func (h *Handler) ready(c fiber.Ctx) (string, bool, error) {
 func sendSupabaseError(c fiber.Ctx, err error) error {
 	var coded *CodedError
 	if errors.As(err, &coded) {
-		return utils.SendError(c, coded.Status, coded.Code, nil)
+		msg := coded.Code
+		if coded.Detail != "" {
+			msg = coded.Detail
+		}
+		return utils.SendError(c, coded.Status, msg, nil)
 	}
 	return utils.SendError(c, fiber.StatusInternalServerError, "supabase_integration_failed", err)
 }
