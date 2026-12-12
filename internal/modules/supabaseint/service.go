@@ -727,9 +727,9 @@ func (s *Service) UpdateEmailBranding(ctx context.Context, userID, projectID str
 		return EmailBrandingConfig{}, err
 	}
 
-	patch := map[string]any{}
+	basePatch := map[string]any{}
 	if in.RequireEmailConfirmation != nil {
-		patch["mailer_autoconfirm"] = !*in.RequireEmailConfirmation
+		basePatch["mailer_autoconfirm"] = !*in.RequireEmailConfirmation
 	}
 
 	smtpHost := strings.TrimSpace(in.SMTPHost)
@@ -767,58 +767,74 @@ func (s *Service) UpdateEmailBranding(ctx context.Context, userID, projectID str
 				Detail: "Sender email address is required when configuring custom SMTP.",
 			}
 		}
-		patch["smtp_host"] = smtpHost
-		patch["smtp_port"] = strconv.Itoa(portNum)
-		patch["smtp_user"] = smtpUser
-		patch["smtp_admin_email"] = smtpAdminEmail
+		basePatch["smtp_host"] = smtpHost
+		basePatch["smtp_port"] = strconv.Itoa(portNum)
+		basePatch["smtp_user"] = smtpUser
+		basePatch["smtp_admin_email"] = smtpAdminEmail
 		if smtpSenderName != "" {
-			patch["smtp_sender_name"] = smtpSenderName
+			basePatch["smtp_sender_name"] = smtpSenderName
 		}
 		if in.SMTPPass != "" {
-			patch["smtp_pass"] = in.SMTPPass
+			basePatch["smtp_pass"] = in.SMTPPass
 		}
 	}
 
-	brand := smtpSenderName
-	if brand == "" {
-		brand = "your account"
+	if len(basePatch) > 0 {
+		if err := s.api.PatchAuthConfig(ctx, accessToken, ref, basePatch); err != nil {
+			return EmailBrandingConfig{}, err
+		}
 	}
-	confirmSubject := strings.TrimSpace(in.ConfirmationSubject)
-	if confirmSubject == "" {
-		confirmSubject = fmt.Sprintf("Confirm your email for %s", brand)
+
+	// Supabase Free tier only allows modifying email templates/subjects once Custom SMTP is configured.
+	// Check whether Custom SMTP is now configured (either just provided or already present on the project).
+	hasCustomSMTP := smtpHost != ""
+	if !hasCustomSMTP {
+		if existing, getErr := s.api.GetAuthConfig(ctx, accessToken, ref); getErr == nil && existing != nil {
+			hasCustomSMTP = strings.TrimSpace(existing.SMTPHost) != ""
+		}
 	}
-	patch["mailer_subjects_confirmation"] = confirmSubject
 
 	applyTemplates := true
 	if in.ApplyWhiteLabelTemplates != nil {
 		applyTemplates = *in.ApplyWhiteLabelTemplates
 	}
-	if applyTemplates {
+	if hasCustomSMTP && applyTemplates {
+		brand := smtpSenderName
+		if brand == "" {
+			brand = "your account"
+		}
+		confirmSubject := strings.TrimSpace(in.ConfirmationSubject)
+		if confirmSubject == "" {
+			confirmSubject = fmt.Sprintf("Confirm your email for %s", brand)
+		}
 		safeBrand := html.EscapeString(brand)
-		patch["mailer_templates_confirmation_content"] = whiteLabelEmailTemplate(
-			brand,
-			"Confirm your email address",
-			fmt.Sprintf("Thanks for signing up for <strong>%s</strong>. Click the button below to confirm your email address.", safeBrand),
-			"Confirm email address",
-		)
-		patch["mailer_subjects_recovery"] = fmt.Sprintf("Reset your password for %s", brand)
-		patch["mailer_templates_recovery_content"] = whiteLabelEmailTemplate(
-			brand,
-			"Reset your password",
-			fmt.Sprintf("We received a request to reset your password for <strong>%s</strong>. Click the button below to choose a new password.", safeBrand),
-			"Reset password",
-		)
-		patch["mailer_subjects_magic_link"] = fmt.Sprintf("Your sign-in link for %s", brand)
-		patch["mailer_templates_magic_link_content"] = whiteLabelEmailTemplate(
-			brand,
-			"Sign in to "+safeBrand,
-			fmt.Sprintf("Click the button below to sign in to <strong>%s</strong>.", safeBrand),
-			"Sign in",
-		)
+		templatePatch := map[string]any{
+			"mailer_subjects_confirmation": confirmSubject,
+			"mailer_templates_confirmation_content": whiteLabelEmailTemplate(
+				brand,
+				"Confirm your email address",
+				fmt.Sprintf("Thanks for signing up for <strong>%s</strong>. Click the button below to confirm your email address.", safeBrand),
+				"Confirm email address",
+			),
+			"mailer_subjects_recovery": fmt.Sprintf("Reset your password for %s", brand),
+			"mailer_templates_recovery_content": whiteLabelEmailTemplate(
+				brand,
+				"Reset your password",
+				fmt.Sprintf("We received a request to reset your password for <strong>%s</strong>. Click the button below to choose a new password.", safeBrand),
+				"Reset password",
+			),
+			"mailer_subjects_magic_link": fmt.Sprintf("Your sign-in link for %s", brand),
+			"mailer_templates_magic_link_content": whiteLabelEmailTemplate(
+				brand,
+				"Sign in to "+safeBrand,
+				fmt.Sprintf("Click the button below to sign in to <strong>%s</strong>.", safeBrand),
+				"Sign in",
+			),
+		}
+		if err := s.api.PatchAuthConfig(ctx, accessToken, ref, templatePatch); err != nil {
+			return EmailBrandingConfig{}, err
+		}
 	}
 
-	if err := s.api.PatchAuthConfig(ctx, accessToken, ref, patch); err != nil {
-		return EmailBrandingConfig{}, err
-	}
 	return s.GetEmailBranding(ctx, userID, projectID, ref)
 }

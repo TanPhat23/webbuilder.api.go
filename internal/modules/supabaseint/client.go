@@ -193,6 +193,21 @@ func (c *Client) doJSON(ctx context.Context, method, path, accessToken string, r
 		log.Printf("[supabaseint] %s %s returned HTTP 403: %s", method, path, strings.TrimSpace(string(body)))
 		return ErrForbiddenScope
 	}
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+		log.Printf("[supabaseint] %s %s returned HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body)))
+		detail := fmt.Sprintf("Supabase rejected the request (HTTP %d).", resp.StatusCode)
+		var supaErr struct {
+			Message string `json:"message"`
+		}
+		if jsonErr := json.Unmarshal(body, &supaErr); jsonErr == nil && strings.TrimSpace(supaErr.Message) != "" {
+			detail = strings.TrimSpace(supaErr.Message)
+		}
+		return &CodedError{
+			Status: http.StatusBadRequest,
+			Code:   "supabase_rejected",
+			Detail: detail,
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		log.Printf("[supabaseint] %s %s returned HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body)))
 		return &CodedError{
