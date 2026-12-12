@@ -60,6 +60,8 @@ func (b *RedisBus) SubscribePattern(ctx context.Context, pattern string) (<-chan
 }
 
 // MemBus is an in-process Bus for tests. The zero value is ready to use.
+// p[ilu
+// c e2]
 type MemBus struct {
 	mu   sync.Mutex
 	subs map[*memSub]struct{}

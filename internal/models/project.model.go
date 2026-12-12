@@ -232,28 +232,39 @@ func ValidateProjectAuthConfig(raw json.RawMessage) (*json.RawMessage, error) {
 		return nil, errors.New("invalid authConfig JSON")
 	}
 	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
-	if cfg.Provider != "supabase" {
-		return nil, errors.New("authConfig.provider must be \"supabase\"")
-	}
-	parsedURL, err := url.Parse(strings.TrimSpace(cfg.SupabaseURL))
-	if err != nil || parsedURL.Scheme != "https" || parsedURL.User != nil || parsedURL.Port() != "" || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
-		return nil, errors.New("supabaseUrl must be a valid https://<project>.supabase.co URL without paths, ports, or credentials")
-	}
-	if parsedURL.Path != "" && parsedURL.Path != "/" {
-		return nil, errors.New("supabaseUrl must not include a path")
-	}
-	host := strings.ToLower(parsedURL.Hostname())
-	if !validSupabaseHost.MatchString(host) {
-		return nil, errors.New("supabaseUrl must point to a *.supabase.co or *.supabase.in project")
-	}
-	cfg.SupabaseURL = "https://" + host
+	switch cfg.Provider {
+	case "webbuilder":
+		cfg.SupabaseURL = ""
+		cfg.SupabaseAnonKey = ""
+		cfg.OAuthProviders = nil
+	case "supabase":
+		parsedURL, err := url.Parse(strings.TrimSpace(cfg.SupabaseURL))
+		if err != nil || parsedURL.Scheme != "https" || parsedURL.User != nil || parsedURL.Port() != "" || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+			return nil, errors.New("supabaseUrl must be a valid https://<project>.supabase.co URL without paths, ports, or credentials")
+		}
+		if parsedURL.Path != "" && parsedURL.Path != "/" {
+			return nil, errors.New("supabaseUrl must not include a path")
+		}
+		host := strings.ToLower(parsedURL.Hostname())
+		if !validSupabaseHost.MatchString(host) {
+			return nil, errors.New("supabaseUrl must point to a *.supabase.co or *.supabase.in project")
+		}
+		cfg.SupabaseURL = "https://" + host
 
-	cfg.SupabaseAnonKey = strings.TrimSpace(cfg.SupabaseAnonKey)
-	if cfg.SupabaseAnonKey == "" || len(cfg.SupabaseAnonKey) > 1024 || strings.ContainsAny(cfg.SupabaseAnonKey, " \t\r\n") {
-		return nil, errors.New("supabaseAnonKey is required and must not contain whitespace")
-	}
-	if strings.HasPrefix(cfg.SupabaseAnonKey, "sb_secret_") || isSupabaseServiceRoleJWT(cfg.SupabaseAnonKey) {
-		return nil, errors.New("do not use a Supabase secret or service_role key; use the public anon or publishable key")
+		cfg.SupabaseAnonKey = strings.TrimSpace(cfg.SupabaseAnonKey)
+		if cfg.SupabaseAnonKey == "" || len(cfg.SupabaseAnonKey) > 1024 || strings.ContainsAny(cfg.SupabaseAnonKey, " \t\r\n") {
+			return nil, errors.New("supabaseAnonKey is required and must not contain whitespace")
+		}
+		if strings.HasPrefix(cfg.SupabaseAnonKey, "sb_secret_") || isSupabaseServiceRoleJWT(cfg.SupabaseAnonKey) {
+			return nil, errors.New("do not use a Supabase secret or service_role key; use the public anon or publishable key")
+		}
+		oauthProviders, err := normalizeOAuthProviders(cfg.OAuthProviders)
+		if err != nil {
+			return nil, err
+		}
+		cfg.OAuthProviders = oauthProviders
+	default:
+		return nil, errors.New("authConfig.provider must be \"webbuilder\" or \"supabase\"")
 	}
 
 	loginPath, err := validateSafeRelativePath(cfg.LoginPath, "/login")
@@ -268,14 +279,9 @@ func ValidateProjectAuthConfig(raw json.RawMessage) (*json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	oauthProviders, err := normalizeOAuthProviders(cfg.OAuthProviders)
-	if err != nil {
-		return nil, err
-	}
 	cfg.LoginPath = loginPath
 	cfg.AfterLoginPath = afterLoginPath
 	cfg.ResetPasswordPath = resetPasswordPath
-	cfg.OAuthProviders = oauthProviders
 
 	encoded, err := json.Marshal(cfg)
 	if err != nil {

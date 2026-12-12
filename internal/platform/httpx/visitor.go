@@ -7,6 +7,7 @@ import (
 	"my-go-app/internal/siteauth"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -17,12 +18,36 @@ type PublicProjectGetter interface {
 	GetPublicByID(ctx context.Context, projectID string) (*models.Project, error)
 }
 
+// NativeUserVerifier validates a native site-visitor token against live database state
+// (user existence, TokenVersion, and current roles).
+type NativeUserVerifier func(ctx context.Context, projectID, userID string, tokenVersion int) (*siteauth.SiteVisitor, bool)
+
+var (
+	defaultNativeVerifierMu sync.RWMutex
+	defaultNativeVerifier   NativeUserVerifier
+)
+
+// SetDefaultNativeVerifier registers the process-wide live verifier for native site tokens.
+func SetDefaultNativeVerifier(fn NativeUserVerifier) {
+	defaultNativeVerifierMu.Lock()
+	defaultNativeVerifier = fn
+	defaultNativeVerifierMu.Unlock()
+}
+
+func getDefaultNativeVerifier() NativeUserVerifier {
+	defaultNativeVerifierMu.RLock()
+	fn := defaultNativeVerifier
+	defaultNativeVerifierMu.RUnlock()
+	return fn
+}
+
 // SiteVisitorResolver identifies the signed-in visitor of a published site. A request carries
-// either an assertion signed by the sites app, or the visitor's own Supabase token, which is
+// either an assertion signed by the sites app, or the visitor's own Supabase/native token, which is
 // verified against the project's auth configuration.
 type SiteVisitorResolver struct {
-	Projects   PublicProjectGetter
-	HTTPClient *http.Client
+	Projects       PublicProjectGetter
+	HTTPClient     *http.Client
+	NativeVerifier NativeUserVerifier
 }
 
 // Resolve returns the visitor, or nil for an anonymous request. presented reports whether the
@@ -38,6 +63,28 @@ func (r SiteVisitorResolver) Resolve(c fiber.Ctx, projectID string) (visitor *si
 		return nil, true
 	}
 	if token := strings.TrimSpace(c.Get(siteauth.HeaderSiteAuthToken)); token != "" {
+		if strings.HasPrefix(token, siteauth.NativeTokenPrefix) {
+			if secret := siteauth.ResolveNativeTokenSecret(); secret != "" {
+				if claims, ok := siteauth.VerifyNativeToken(token, projectID, secret, time.Now()); ok {
+					verifier := r.NativeVerifier
+					if verifier == nil {
+						verifier = getDefaultNativeVerifier()
+					}
+					if verifier != nil {
+						if live, valid := verifier(c.RequestCtx(), projectID, claims.UserID, claims.TokenVersion); valid {
+							return live, true
+						}
+						return nil, true
+					}
+					return &siteauth.SiteVisitor{
+						UserID:    claims.UserID,
+						ProjectID: claims.ProjectID,
+						Roles:     claims.Roles,
+					}, true
+				}
+			}
+			return nil, true
+		}
 		if r.Projects == nil {
 			return nil, true
 		}

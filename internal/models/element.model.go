@@ -24,9 +24,13 @@ var (
 		"Aside":   true,
 		"Link":    true,
 		"Button":  true,
-		"Dialog":  true,
-		"Drawer":  true,
-		"Popover": true,
+		"Dialog":      true,
+		"Drawer":      true,
+		"Popover":     true,
+		"Tabs":        true,
+		"Accordion":   true,
+		"Collapsible": true,
+		"Marquee":     true,
 	}
 
 	cmsTypes = map[string]bool{
@@ -39,6 +43,7 @@ var (
 		"Image":  true,
 		"Video":  true,
 		"Iframe": true,
+		"Avatar": true,
 	}
 
 	contentTypes = map[string]bool{
@@ -46,6 +51,8 @@ var (
 		"Text":   true,
 		"Input":  true,
 		"Select": true,
+		"Badge":  true,
+		"Alert":  true,
 	}
 
 	hrefTypes = map[string]bool{

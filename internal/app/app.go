@@ -19,6 +19,7 @@ import (
 	"my-go-app/internal/modules/media"
 	"my-go-app/internal/modules/payments"
 	"my-go-app/internal/modules/projects"
+	"my-go-app/internal/modules/siteauthmod"
 	"my-go-app/internal/modules/users"
 	"my-go-app/internal/modules/webhooks"
 	"my-go-app/internal/platform/email"
@@ -196,6 +197,13 @@ func New(deps Deps) *App {
 		Bus:      bus,
 	})
 
+	siteAuthDB := deps.DB
+	if siteAuthDB == nil {
+		siteAuthDB = deps.AdminDB
+	}
+	siteAuthMod := siteauthmod.New(siteAuthDB, projectsMod.ProjectRepo())
+	httpx.SetDefaultNativeVerifier(siteAuthMod.VerifyNativeUser)
+
 	closers = append(closers, webhooksMod.Close, commerceMod.Close)
 
 	var tokenLookup middleware.AgentTokenLookup
@@ -227,6 +235,7 @@ func New(deps Deps) *App {
 			appDataMod,
 			paymentsMod,
 			commerceMod,
+			siteAuthMod,
 		},
 	}
 }
