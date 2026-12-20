@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"my-go-app/internal/modules/agenttokens"
+	"my-go-app/internal/modules/aiprovider"
 	"my-go-app/internal/modules/appdata"
 	"my-go-app/internal/modules/cms"
 	"my-go-app/internal/modules/collab"
@@ -174,6 +175,11 @@ func New(deps Deps) *App {
 		DB: deps.DB,
 	})
 
+	aiProviderMod := aiprovider.New(aiprovider.Deps{
+		DB:     deps.DB,
+		Sealer: deps.Sealer,
+	})
+
 	var (
 		appDataService appdata.DataService
 		appRunner      appdata.Runner
@@ -238,6 +244,7 @@ func New(deps Deps) *App {
 			cmsMod,
 			webhooksMod,
 			agentTokensMod,
+			aiProviderMod,
 			mediaMod,
 			figmaMod,
 			supabaseMod,
