@@ -51,7 +51,7 @@ type PreviewProjectService interface {
 
 // PreviewTicketHandler mints short-lived single-use preview tickets, exchanges
 // them for project-scoped read-only preview sessions, and serves read-only draft
-// preview reads without exposing Clerk credentials to the site runtime origin.
+// preview reads without exposing platform auth credentials to the site runtime origin.
 type PreviewTicketHandler struct {
 	redis           *redis.Client
 	internalSecret  string

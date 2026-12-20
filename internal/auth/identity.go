@@ -1,5 +1,5 @@
 // Package auth defines the identity boundary between authentication providers
-// (Clerk today, first-party auth later) and the rest of the application.
+// (Zitadel OIDC and agent tokens) and the rest of the application.
 package auth
 
 import (

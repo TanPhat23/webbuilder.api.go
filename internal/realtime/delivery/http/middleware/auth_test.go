@@ -32,14 +32,16 @@ func TestRealtimeAuthMiddlewareDevModeAndErrors(t *testing.T) {
 		t.Fatalf("dev mode status=%d err=%v", res.StatusCode, err)
 	}
 
-	// DevMode must not bypass auth in production.
-	t.Setenv("ENV", "production")
-	prodDevApp := fiber.New()
-	prodDevApp.Use(Auth(&config.Config{DevMode: true}))
-	prodDevApp.Get("/ws", func(c fiber.Ctx) error { return c.SendStatus(200) })
-	prodDevRes, err := prodDevApp.Test(httptest.NewRequest("GET", "/ws", nil))
-	if err != nil || prodDevRes.StatusCode != 401 {
-		t.Fatalf("dev mode in production must fail auth, got status=%d err=%v", prodDevRes.StatusCode, err)
+	// DevMode must not bypass auth in production, prod, or staging.
+	for _, env := range []string{"production", "prod", "staging"} {
+		t.Setenv("ENV", env)
+		prodDevApp := fiber.New()
+		prodDevApp.Use(Auth(&config.Config{DevMode: true}))
+		prodDevApp.Get("/ws", func(c fiber.Ctx) error { return c.SendStatus(200) })
+		prodDevRes, err := prodDevApp.Test(httptest.NewRequest("GET", "/ws", nil))
+		if err != nil || prodDevRes.StatusCode != 401 {
+			t.Fatalf("dev mode in ENV=%q must fail auth, got status=%d err=%v", env, prodDevRes.StatusCode, err)
+		}
 	}
 	t.Setenv("ENV", "")
 
@@ -65,7 +67,7 @@ func TestRealtimeAuthMiddlewareDevModeAndErrors(t *testing.T) {
 	}
 
 	configured := fiber.New()
-	configured.Use(Auth(&config.Config{ClerkSecretKey: "sk_test_dummy"}))
+	configured.Use(Auth(&config.Config{DevMode: false}))
 	configured.Get("/ws", func(c fiber.Ctx) error { return c.SendStatus(200) })
 
 	// Cookies and ?token= query parameters must be rejected in non-dev mode.
@@ -162,6 +164,39 @@ func TestRealtimeAuthCachesMappedUserInRedis(t *testing.T) {
 	}
 
 	if calls != 1 {
-		t.Fatalf("fetcher called %d times, want 1 (Redis user cache should prevent repeat Clerk calls)", calls)
+		t.Fatalf("fetcher called %d times, want 1 (Redis user cache should prevent repeat DB lookups)", calls)
+	}
+}
+
+func TestRealtimeAuthFallsBackOnUserFetcherError(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+
+	rawTicket := "fallback-ticket"
+	sum := sha256.Sum256([]byte(rawTicket))
+	key := wsTicketRedisPrefix + hex.EncodeToString(sum[:])
+	payload, _ := json.Marshal(wsTicketRecord{UserID: "user-fallback", ProjectID: "proj-1"})
+	if err := rdb.Set(context.Background(), key, payload, 30*time.Second).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	fetcher := func(_ context.Context, _ string) (*entity.User, error) {
+		return nil, context.DeadlineExceeded
+	}
+	app := fiber.New()
+	app.Use(AuthWithRedis(&config.Config{DevMode: false}, rdb, fetcher))
+	app.Get("/ws/:project", func(c fiber.Ctx) error {
+		u, _ := c.Locals("user").(*entity.User)
+		return c.SendString(u.ID)
+	})
+
+	res, err := app.Test(httptest.NewRequest("GET", "/ws/proj-1?ticket="+rawTicket, nil))
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("status=%d err=%v", res.StatusCode, err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if string(body) != "user-fallback" {
+		t.Fatalf("body=%q, want user-fallback", body)
 	}
 }

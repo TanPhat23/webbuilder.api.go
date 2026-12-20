@@ -67,17 +67,17 @@ database runs it via `migrate-up`. An existing database must instead run
 ## Realtime collaboration (WebSocket)
 
 The collaborative editing server lives in this process under `internal/realtime`
-and is served at `ws(s)://<host>/ws/:project?token=<clerk-jwt>`. There is no
+and is served at `ws(s)://<host>/ws/:project?ticket=<ws-ticket>`. There is no
 separate realtime service: point the frontend's `VITE_COLLAB_WS_URL` at this
 server's URL.
 
 - It needs Redis: set `REDIS_URL` (or `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB`).
-  It reuses `DATABASE_URL` and `CLERK_SECRET_KEY`, and listens on `PORT`.
+  It reuses `DATABASE_URL` and Zitadel auth config (`ZITADEL_ISSUER`, `ZITADEL_AUDIENCE`), and listens on `PORT`.
 - If Redis or its database connection fails at startup, the REST API still starts,
   `/ws` is not registered, and an `ERROR: realtime WebSocket disabled` line is logged.
 - Access: connecting requires being the project owner or a collaborator. Viewers can read and
   see presence but every mutating message is refused (`ACCESS_DENIED`).
-- `DEV_MODE=true` skips JWT checks and access checks on `/ws` (never set it in production);
+- `DEV_MODE=true` skips ticket checks and access checks on `/ws` (never set it in production);
   every client is `DEV_USER_ID`; add `REALTIME_ENFORCE_ACCESS=true` to keep the access checks.
 - Logic messages: `logic:update` (`{scope: "project"|"page", patch}`; the server broadcasts the
   full resulting document as `logic:update` with `{scope, pageId?, logic, revision}`) and

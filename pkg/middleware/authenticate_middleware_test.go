@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -119,7 +120,7 @@ func TestAuthenticateMiddleware_TestBypassAndProdGuard(t *testing.T) {
 		t.Fatalf("expected 200 with X-Test-User-Id in test mode, got %d", resp.StatusCode)
 	}
 
-	// Disallowed environments and live Clerk keys must fail ValidateAuthEnv and ignore bypass
+	// Disallowed environments must fail ValidateAuthEnv and ignore bypass.
 	for _, badEnv := range []string{"", "staging", "prod", "production"} {
 		t.Setenv("ENV", badEnv)
 		if err := ValidateAuthEnv(); err == nil {
@@ -130,17 +131,92 @@ func TestAuthenticateMiddleware_TestBypassAndProdGuard(t *testing.T) {
 			t.Fatalf("expected 401 when ENV=%q, got status=%v err=%v", badEnv, respBad, err)
 		}
 	}
+}
 
-	t.Setenv("ENV", "development")
-	t.Setenv("CLERK_SECRET_KEY", "sk_live_12345")
-	if err := ValidateAuthEnv(); err == nil {
-		t.Fatal("expected ValidateAuthEnv to reject TEST_AUTH_BYPASS with sk_live_ key")
+type fakeVerifier struct {
+	claims *auth.Claims
+	err    error
+}
+
+func (f fakeVerifier) Verify(_ context.Context, _ string) (*auth.Claims, error) {
+	if f.err != nil {
+		return nil, f.err
 	}
-	reqLive := httptest.NewRequest(fiber.MethodGet, "/api/v1/private", nil)
-	reqLive.Header.Set("X-Test-User-Id", "test_user_1")
-	respLive, err := app.Test(reqLive)
-	if err != nil || respLive.StatusCode != fiber.StatusUnauthorized {
-		t.Fatalf("expected 401 with sk_live_ key, got status=%v err=%v", respLive, err)
+	return f.claims, nil
+}
+
+type fakeResolver struct {
+	identity auth.Identity
+	err      error
+}
+
+func (f fakeResolver) ResolveIdentity(_ context.Context, _ *auth.Claims, _ func(context.Context) (*auth.UserInfo, error)) (auth.Identity, error) {
+	if f.err != nil {
+		return auth.Identity{}, f.err
+	}
+	return f.identity, nil
+}
+
+func TestAuthenticateMiddleware_ZitadelVerifierAndResolver(t *testing.T) {
+	t.Setenv("TEST_AUTH_BYPASS", "false")
+	claims := &auth.Claims{Subject: "sub-42", Email: "alice@example.com", EmailVerified: true, HasEmailVerified: true}
+
+	// Happy path attaches internal user ID and AuthMethod: "zitadel".
+	app := fiber.New()
+	app.Use(NewAuthenticate(nil,
+		WithTokenVerifier(fakeVerifier{claims: claims}),
+		WithIdentityResolver(fakeResolver{identity: auth.Identity{UserID: "internal-uuid", Email: "alice@example.com", AuthMethod: "zitadel"}}),
+	))
+	app.Get("/me", func(c fiber.Ctx) error {
+		id, ok := auth.FromFiber(c)
+		if !ok {
+			return c.SendStatus(fiber.StatusInternalServerError)
+		}
+		return c.JSON(fiber.Map{"userId": id.UserID, "email": id.Email, "method": id.AuthMethod})
+	})
+
+	req := httptest.NewRequest(fiber.MethodGet, "/me", nil)
+	req.Header.Set("Authorization", "Bearer valid.jwt.token")
+	resp, err := app.Test(req)
+	if err != nil || resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("expected 200, got resp=%v err=%v", resp, err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(raw), `"internal-uuid"`) || !strings.Contains(string(raw), `"zitadel"`) {
+		t.Fatalf("unexpected body: %s", string(raw))
+	}
+
+	// Error cases map cleanly without leaking DB internals.
+	errCases := []struct {
+		name     string
+		resolver auth.IdentityResolver
+		want     int
+	}{
+		{"missing resolver", nil, fiber.StatusServiceUnavailable},
+		{"unverified conflict", fakeResolver{err: auth.ErrEmailUnverifiedConflict}, fiber.StatusUnauthorized},
+		{"identity conflict", fakeResolver{err: auth.ErrIdentityConflict}, fiber.StatusUnauthorized},
+		{"db failure", fakeResolver{err: errors.New("pq: secret host 10.0.0.1")}, fiber.StatusInternalServerError},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fiber.New()
+			opts := []AuthOption{WithTokenVerifier(fakeVerifier{claims: claims})}
+			if tc.resolver != nil {
+				opts = append(opts, WithIdentityResolver(tc.resolver))
+			}
+			a.Use(NewAuthenticate(nil, opts...))
+			a.Get("/me", func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+			r := httptest.NewRequest(fiber.MethodGet, "/me", nil)
+			r.Header.Set("Authorization", "Bearer valid.jwt.token")
+			res, err := a.Test(r)
+			if err != nil || res.StatusCode != tc.want {
+				t.Fatalf("%s: status=%v want=%d err=%v", tc.name, res, tc.want, err)
+			}
+			b, _ := io.ReadAll(res.Body)
+			if strings.Contains(string(b), "10.0.0.1") {
+				t.Fatalf("response leaked internal error: %s", string(b))
+			}
+		})
 	}
 }
 

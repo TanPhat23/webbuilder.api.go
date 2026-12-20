@@ -9,6 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"my-go-app/internal/auth"
 	"my-go-app/internal/modules/agenttokens"
 	"my-go-app/internal/modules/aiprovider"
 	"my-go-app/internal/modules/appdata"
@@ -52,12 +53,18 @@ type Deps struct {
 	Bus               *events.Bus
 	InvitationBaseURL string
 	PreviewSecret     string
+	Verifier          auth.TokenVerifier
+	UserInfo          auth.UserInfoFetcher
+	IdentityResolver  auth.IdentityResolver
 }
 
 // App owns the wired business modules, event subscriptions, and background workers.
 type App struct {
 	bus         *events.Bus
 	tokenLookup middleware.AgentTokenLookup
+	verifier    auth.TokenVerifier
+	userInfo    auth.UserInfoFetcher
+	resolver    auth.IdentityResolver
 	authorizer  httpx.ProjectAuthorizer
 	modules     []routeModule
 	paymentsMod *payments.Module
@@ -75,6 +82,12 @@ func New(deps Deps) *App {
 	}
 	if b, ok := deps.Sealer.(*security.SecretBox); ok && b == nil {
 		deps.Sealer = nil
+	}
+	if v, ok := deps.Verifier.(*auth.ZitadelVerifier); ok && v == nil {
+		deps.Verifier = nil
+	}
+	if ui, ok := deps.UserInfo.(*auth.UserInfoClient); ok && ui == nil {
+		deps.UserInfo = nil
 	}
 
 	bus := deps.Bus
@@ -231,9 +244,19 @@ func New(deps Deps) *App {
 		authorizer = authz
 	}
 
+	resolver := deps.IdentityResolver
+	if resolver == nil {
+		if svc := usersMod.Service(); svc != nil {
+			resolver = svc
+		}
+	}
+
 	return &App{
 		bus:         bus,
 		tokenLookup: tokenLookup,
+		verifier:    deps.Verifier,
+		userInfo:    deps.UserInfo,
+		resolver:    resolver,
 		authorizer:  authorizer,
 		paymentsMod: paymentsMod,
 		webhooksMod: webhooksMod,
@@ -281,7 +304,16 @@ func (a *App) RegisterRoutes(fiberApp *fiber.App) {
 		return
 	}
 	api := fiberApp.Group("/api/v1")
-	router := httpx.NewRouter(api, middleware.NewAuthenticate(a.tokenLookup), a.authorizer)
+	router := httpx.NewRouter(
+		api,
+		middleware.NewAuthenticate(
+			a.tokenLookup,
+			middleware.WithTokenVerifier(a.verifier),
+			middleware.WithIdentityResolver(a.resolver),
+			middleware.WithUserInfoFetcher(a.userInfo),
+		),
+		a.authorizer,
+	)
 	for _, m := range a.modules {
 		if m != nil {
 			m.RegisterRoutes(router)

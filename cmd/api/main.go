@@ -8,17 +8,19 @@ import (
 	"syscall"
 
 	"my-go-app/internal/app"
+	"my-go-app/internal/auth"
 	"my-go-app/internal/database"
 	"my-go-app/internal/modules/appdata"
+	"my-go-app/internal/modules/users"
 	"my-go-app/internal/modules/webhooks"
 	"my-go-app/internal/platform/email"
 	"my-go-app/internal/platform/security"
 	"my-go-app/internal/platform/storage"
 	"my-go-app/internal/realtime"
+	"my-go-app/internal/realtime/domain/entity"
 	"my-go-app/pkg/configs"
 	"my-go-app/pkg/middleware"
 
-	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/compress"
 	"github.com/gofiber/fiber/v3/middleware/cors"
@@ -45,8 +47,19 @@ func main() {
 	if err := webhooks.ValidateWebhookEnv(); err != nil {
 		log.Fatal(err)
 	}
-	// Set Clerk API key from environment variable
-	clerk.SetKey(os.Getenv("CLERK_SECRET_KEY"))
+
+	authCfg, err := auth.LoadConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	var tokenVerifier auth.TokenVerifier
+	if authCfg.Issuer != "" {
+		v, vErr := auth.NewZitadelVerifier(authCfg)
+		if vErr != nil {
+			log.Fatal("Invalid Zitadel auth configuration:", vErr)
+		}
+		tokenVerifier = v
+	}
 
 	// Initialize database connection
 	db, err := database.Connect()
@@ -95,7 +108,23 @@ func main() {
 
 	// Collaborative editing (/ws/:project) runs in this same process. If it
 	// cannot start (e.g. Redis is down) the REST API still comes up.
-	redisClient, shutdownRealtime, err := realtime.Mount(ctx, fiberApp)
+	userRepo := users.NewRepository(db)
+	wsUserFetcher := func(fetchCtx context.Context, userID string) (*entity.User, error) {
+		u, uErr := userRepo.GetByID(fetchCtx, userID)
+		if uErr != nil {
+			return nil, uErr
+		}
+		return &entity.User{
+			ID:        u.Id,
+			Email:     u.Email,
+			FirstName: u.FirstName,
+			LastName:  u.LastName,
+			ImageUrl:  u.ImageUrl,
+			CreatedAt: u.CreatedAt,
+			UpdatedAt: u.UpdatedAt,
+		}, nil
+	}
+	redisClient, shutdownRealtime, err := realtime.Mount(ctx, fiberApp, realtime.WithUserFetcher(wsUserFetcher))
 	if err != nil {
 		log.Println("ERROR: realtime WebSocket disabled:", err)
 	} else {
@@ -125,6 +154,11 @@ func main() {
 		log.Println("Warning: integration encryption disabled:", boxErr)
 	}
 
+	var userInfoFetcher auth.UserInfoFetcher
+	if authCfg.UserInfoURL != "" {
+		userInfoFetcher = auth.NewUserInfoClient(authCfg.UserInfoURL, redisClient, nil)
+	}
+
 	composed := app.New(app.Deps{
 		DB:                db,
 		AdminDB:           adminDB,
@@ -134,6 +168,8 @@ func main() {
 		Email:             emailService,
 		Sealer:            sealer,
 		InvitationBaseURL: baseURL,
+		Verifier:          tokenVerifier,
+		UserInfo:          userInfoFetcher,
 	})
 	defer composed.Close()
 

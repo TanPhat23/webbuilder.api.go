@@ -9,7 +9,7 @@ func clearConfigEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"SERVER_PORT", "DATABASE_URL", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME", "DB_SSLMODE",
-		"REDIS_URL", "REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB", "DEV_MODE", "CLERK_SECRET_KEY",
+		"REDIS_URL", "REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB", "DEV_MODE",
 		"ALLOWED_ORIGINS", "ENV",
 	} {
 		// t.Setenv registers restoration of the original value; Unsetenv then makes the key absent.
@@ -61,7 +61,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 		"SERVER_PORT": "9000", "DATABASE_URL": "postgres://u:p@h/db", "DB_HOST": "dbh", "DB_PORT": "6543",
 		"DB_USER": "alice", "DB_PASSWORD": "pw", "DB_NAME": "wb", "DB_SSLMODE": "require",
 		"REDIS_URL": "redis://r:1/2", "REDIS_HOST": "rh", "REDIS_PORT": "7000", "REDIS_PASSWORD": "rpw", "REDIS_DB": "3",
-		"DEV_MODE": "true", "CLERK_SECRET_KEY": "sk_test",
+		"DEV_MODE":        "true",
 		"ALLOWED_ORIGINS": "https://app.example.com, https://admin.example.com",
 	}
 	for k, v := range env {
@@ -78,7 +78,6 @@ func TestLoadConfigFromEnv(t *testing.T) {
 		},
 		Redis:          RedisConfig{URL: "redis://r:1/2", Host: "rh", Port: "7000", Password: "rpw", DB: 3},
 		DevMode:        true,
-		ClerkSecretKey: "sk_test",
 		AllowedOrigins: []string{"https://app.example.com", "https://admin.example.com"},
 	}
 	if !reflect.DeepEqual(*cfg, want) {

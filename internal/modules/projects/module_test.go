@@ -25,7 +25,7 @@ func TestModuleNilDBMountsRoutesAndAnswers503(t *testing.T) {
 	app := fiber.New()
 	api := app.Group("/api/v1")
 	authMW := func(c fiber.Ctx) error {
-		auth.SetFiber(c, auth.Identity{UserID: "u1", AuthMethod: "clerk"})
+		auth.SetFiber(c, auth.Identity{UserID: "u1", AuthMethod: "zitadel"})
 		c.Locals("userId", "u1")
 		return c.Next()
 	}
@@ -71,7 +71,7 @@ func TestModuleRegisterRoutesNoShadowingAndAuthSeparation(t *testing.T) {
 		if c.Get("Authorization") == "" {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Unauthorized"})
 		}
-		auth.SetFiber(c, auth.Identity{UserID: "u1", AuthMethod: "clerk"})
+		auth.SetFiber(c, auth.Identity{UserID: "u1", AuthMethod: "zitadel"})
 		c.Locals("userId", "u1")
 		return c.Next()
 	}

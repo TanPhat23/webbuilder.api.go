@@ -15,7 +15,7 @@ func TestRequireAdmin(t *testing.T) {
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
 		if uid := c.Get("X-Test-User"); uid != "" {
-			auth.SetFiber(c, auth.Identity{UserID: uid, AuthMethod: "clerk"})
+			auth.SetFiber(c, auth.Identity{UserID: uid, AuthMethod: "zitadel"})
 		}
 		return c.Next()
 	})

@@ -1,6 +1,7 @@
 package users
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
@@ -28,8 +30,46 @@ const leakMarker = "10.0.0.5"
 
 type userHandlerStub struct {
 	UserService
-	err error
-	got string
+	err    error
+	got    string
+	user   *models.User
+	updErr error
+}
+
+func (s *userHandlerStub) GetByID(_ context.Context, id string) (*models.User, error) {
+	s.got = id
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.user != nil {
+		return s.user, nil
+	}
+	return &models.User{Id: id, Email: "me@example.com"}, nil
+}
+
+func (s *userHandlerStub) UpdateProfile(_ context.Context, id string, in ProfileUpdate) (*models.User, error) {
+	s.got = id
+	if s.updErr != nil {
+		return nil, s.updErr
+	}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	u := &models.User{Id: id, Email: "me@example.com", BaseAuditFields: models.BaseAuditFields{CreatedAt: now, UpdatedAt: now}}
+	if in.FirstName.Set {
+		u.FirstName = in.FirstName.Value
+	}
+	if in.Username.Set {
+		u.Username = in.Username.Value
+	}
+	if in.Bio.Set {
+		u.Bio = in.Bio.Value
+	}
+	if in.Address.Set {
+		u.Address = in.Address.Value
+	}
+	if in.ImageUrl.Set {
+		u.ImageUrl = in.ImageUrl.Value
+	}
+	return u, nil
 }
 
 func (s *userHandlerStub) Search(_ context.Context, q string) ([]models.User, error) {
@@ -216,4 +256,85 @@ func TestUsersRoutes_AuthAndPaths(t *testing.T) {
 	if st, _ := sendUserReq(t, offApp, fiber.MethodGet, "/api/v1/users/search?q=ann"); st != fiber.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when module unconfigured, got %d", st)
 	}
+}
+
+func TestUsersMeRoutes(t *testing.T) {
+	bio := "hello"
+	username := "alice_1"
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	repo := &fakeUserRepo{
+		OnGetByID: func(_ context.Context, id string) (*models.User, error) {
+			return &models.User{
+				Id:        id,
+				Email:     "alice@example.com",
+				Username:  &username,
+				Bio:       &bio,
+				BaseAuditFields: models.BaseAuditFields{CreatedAt: now, UpdatedAt: now},
+			}, nil
+		},
+		OnUpdateProfile: func(_ context.Context, id string, in ProfileUpdate) (*models.User, error) {
+			if in.Username.Set && in.Username.Value != nil && *in.Username.Value == "taken_name" {
+				return nil, ErrUsernameTaken
+			}
+			return &models.User{
+				Id:        id,
+				Email:     "alice@example.com",
+				FirstName: in.FirstName.Value,
+				Username:  in.Username.Value,
+				Bio:       in.Bio.Value,
+				Address:   in.Address.Value,
+				ImageUrl:  in.ImageUrl.Value,
+				BaseAuditFields: models.BaseAuditFields{CreatedAt: now, UpdatedAt: now},
+			}, nil
+		},
+	}
+
+	buildApp := func(method string) *fiber.App {
+		app := fiber.New(configs.Fiber())
+		api := app.Group("/api/v1")
+		authMW := func(c fiber.Ctx) error {
+			auth.SetFiber(c, auth.Identity{UserID: "uuid-me", Email: "alice@example.com", AuthMethod: method})
+			return c.Next()
+		}
+		New(Deps{Repo: repo}).RegisterRoutes(httpx.NewRouter(api, authMW, nil))
+		return app
+	}
+
+	// GET /api/v1/users/me must NOT be shadowed by /users/:userid.
+	st, body := sendUserReq(t, buildApp("zitadel"), fiber.MethodGet, "/api/v1/users/me")
+	expectUserReply(t, st, body, fiber.StatusOK, `"id":"uuid-me"`, `"email":"alice@example.com"`, `"username":"alice_1"`, `"bio":"hello"`, `"firstName":""`, `"address":""`, `"imageUrl":""`)
+
+	// PATCH /api/v1/users/me blocks agent_token with 403.
+	reqAgent := httptest.NewRequest(fiber.MethodPatch, "/api/v1/users/me", bytes.NewBufferString(`{"firstName":"Bot"}`))
+	reqAgent.Header.Set("Content-Type", "application/json")
+	resAgent, err := buildApp("agent_token").Test(reqAgent)
+	if err != nil || resAgent.StatusCode != fiber.StatusForbidden {
+		t.Fatalf("agent_token PATCH /users/me: status=%v err=%v", resAgent, err)
+	}
+
+	// PATCH /api/v1/users/me rejects javascript: imageUrl.
+	reqBadImg := httptest.NewRequest(fiber.MethodPatch, "/api/v1/users/me", bytes.NewBufferString(`{"imageUrl":"javascript:alert(1)"}`))
+	reqBadImg.Header.Set("Content-Type", "application/json")
+	resBadImg, err := buildApp("zitadel").Test(reqBadImg)
+	if err != nil || resBadImg.StatusCode != fiber.StatusBadRequest {
+		t.Fatalf("bad imageUrl PATCH /users/me: status=%v err=%v", resBadImg, err)
+	}
+
+	// PATCH /api/v1/users/me returns 409 on duplicate username.
+	reqDup := httptest.NewRequest(fiber.MethodPatch, "/api/v1/users/me", bytes.NewBufferString(`{"username":"taken_name"}`))
+	reqDup.Header.Set("Content-Type", "application/json")
+	resDup, err := buildApp("zitadel").Test(reqDup)
+	if err != nil || resDup.StatusCode != fiber.StatusConflict {
+		t.Fatalf("duplicate username PATCH /users/me: status=%v err=%v", resDup, err)
+	}
+
+	// PATCH /api/v1/users/me succeeds with valid fields.
+	reqOK := httptest.NewRequest(fiber.MethodPatch, "/api/v1/users/me", bytes.NewBufferString(`{"firstName":"Alice","username":"new_alice","bio":"hi","address":"123 Main","imageUrl":"https://cdn.example.com/a.png"}`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	resOK, err := buildApp("zitadel").Test(reqOK)
+	if err != nil || resOK.StatusCode != fiber.StatusOK {
+		t.Fatalf("valid PATCH /users/me: status=%v err=%v", resOK, err)
+	}
+	rawOK, _ := io.ReadAll(resOK.Body)
+	expectUserReply(t, resOK.StatusCode, string(rawOK), fiber.StatusOK, `"firstName":"Alice"`, `"username":"new_alice"`, `"imageUrl":"https://cdn.example.com/a.png"`)
 }

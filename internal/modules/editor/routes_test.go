@@ -73,7 +73,7 @@ func newTestModuleRouter(app *fiber.App, projects ProjectAccess) *httpx.Router {
 	api := app.Group("/api/v1")
 	authMW := func(c fiber.Ctx) error {
 		if uid := c.Get("Test-User"); uid != "" {
-			auth.SetFiber(c, auth.Identity{UserID: uid, AuthMethod: "clerk"})
+			auth.SetFiber(c, auth.Identity{UserID: uid, AuthMethod: "zitadel"})
 			return c.Next()
 		}
 		if uid, ok := c.Locals("userId").(string); ok && uid != "" {

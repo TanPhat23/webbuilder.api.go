@@ -2,7 +2,9 @@ package test
 
 import (
 	"context"
+
 	"my-go-app/internal/models"
+	"my-go-app/internal/modules/users"
 )
 
 // MockUserRepo implements UserRepositoryInterface for testing.
@@ -59,6 +61,27 @@ func (m *MockUserRepo) GetByUsername(ctx context.Context, username string) (*mod
 func (m *MockUserRepo) Search(ctx context.Context, query string) ([]models.User, error) {
 	if fn := m.Get("Search"); fn != nil {
 		return fn.(func(context.Context, string) ([]models.User, error))(ctx, query)
+	}
+	return nil, nil
+}
+
+func (m *MockUserRepo) GetByAuthSub(ctx context.Context, authSub string) (*models.User, error) {
+	if fn := m.Get("GetByAuthSub"); fn != nil {
+		return fn.(func(context.Context, string) (*models.User, error))(ctx, authSub)
+	}
+	return nil, nil
+}
+
+func (m *MockUserRepo) ProvisionOrLinkByAuthSub(ctx context.Context, in users.ProvisionInput) (*models.User, error) {
+	if fn := m.Get("ProvisionOrLinkByAuthSub"); fn != nil {
+		return fn.(func(context.Context, users.ProvisionInput) (*models.User, error))(ctx, in)
+	}
+	return nil, nil
+}
+
+func (m *MockUserRepo) UpdateProfile(ctx context.Context, userID string, in users.ProfileUpdate) (*models.User, error) {
+	if fn := m.Get("UpdateProfile"); fn != nil {
+		return fn.(func(context.Context, string, users.ProfileUpdate) (*models.User, error))(ctx, userID, in)
 	}
 	return nil, nil
 }

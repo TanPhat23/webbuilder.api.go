@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	clerk "github.com/clerk/clerk-sdk-go/v2"
-	"github.com/clerk/clerk-sdk-go/v2/user"
 	"github.com/gofiber/fiber/v3"
 	"github.com/redis/go-redis/v9"
 
@@ -27,20 +25,12 @@ const (
 	wsUserCacheTTL      = 5 * time.Minute
 )
 
-type wsUserFetcher func(ctx context.Context, subject string) (*entity.User, error)
+// WSUserFetcher loads a user profile from the application database for a consumed WS ticket.
+type WSUserFetcher func(ctx context.Context, subject string) (*entity.User, error)
 
 type wsTicketRecord struct {
 	UserID    string `json:"userId"`
 	ProjectID string `json:"projectId"`
-}
-
-type clerkUserPayload struct {
-	EmailAddresses []struct {
-		EmailAddress string `json:"emailAddress"`
-	} `json:"emailAddresses"`
-	FirstName string `json:"firstName"`
-	LastName  string `json:"lastName"`
-	ImageURL  string `json:"imageUrl"`
 }
 
 // Auth configures /ws authentication without a Redis ticket store (DEV_MODE only).
@@ -50,30 +40,22 @@ func Auth(cfg *config.Config) fiber.Handler {
 }
 
 // AuthWithRedis authenticates /ws connections exclusively via:
-//   - DEV_MODE=true (only when ENV is not production/prod/staging and Clerk key is not sk_live_)
+//   - DEV_MODE=true (only when ENV is not production/prod/staging)
 //   - ?ticket=<opaque> single-use ticket consumed atomically from Redis
-func AuthWithRedis(cfg *config.Config, rdb *redis.Client) fiber.Handler {
-	userClient := newClerkUserClient(cfg)
-	var fetcher wsUserFetcher
-	if userClient != nil {
-		fetcher = func(ctx context.Context, subject string) (*entity.User, error) {
-			usr, err := userClient.Get(ctx, subject)
-			if err != nil {
-				return nil, err
-			}
-			mapped := &entity.User{ID: subject}
-			if payload, ok := decodeClerkUserPayload(usr); ok {
-				applyClerkUserFields(mapped, payload)
-			}
-			return mapped, nil
-		}
+//
+// An optional WSUserFetcher enriches the attached entity.User (cached in Redis for 5m);
+// on lookup failure or omission, authentication falls back safely to &entity.User{ID: subject}.
+func AuthWithRedis(cfg *config.Config, rdb *redis.Client, fetchers ...WSUserFetcher) fiber.Handler {
+	var fetcher WSUserFetcher
+	if len(fetchers) > 0 {
+		fetcher = fetchers[0]
 	}
 	return authWithRedisAndFetcher(cfg, rdb, fetcher)
 }
 
-func authWithRedisAndFetcher(cfg *config.Config, rdb *redis.Client, fetcher wsUserFetcher) fiber.Handler {
+func authWithRedisAndFetcher(cfg *config.Config, rdb *redis.Client, fetcher WSUserFetcher) fiber.Handler {
 	return func(c fiber.Ctx) error {
-		if cfg != nil && cfg.DevMode && !isProdEnv(cfg) {
+		if cfg != nil && cfg.DevMode && !isProdEnv() {
 			return authenticateDevUser(c)
 		}
 
@@ -95,15 +77,11 @@ func attachAuthenticatedUser(c fiber.Ctx, u *entity.User) error {
 	return c.Next()
 }
 
-func isProdEnv(cfg *config.Config) bool {
-	env := strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
-	if env == "production" || env == "prod" || env == "staging" {
-		return true
-	}
-	return cfg != nil && strings.HasPrefix(cfg.ClerkSecretKey, "sk_live_")
+func isProdEnv() bool {
+	return auth.IsProdEnv()
 }
 
-func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, fetcher wsUserFetcher, rawTicket string) error {
+func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, fetcher WSUserFetcher, rawTicket string) error {
 	if rdb == nil {
 		logger.Default().Errorf("Auth: Redis is not configured for WebSocket ticket verification")
 		return writeAuthError(c, fiber.StatusInternalServerError, "Server misconfigured: missing ticket store")
@@ -137,7 +115,7 @@ func authenticateWSTicket(c fiber.Ctx, rdb *redis.Client, fetcher wsUserFetcher,
 	return attachAuthenticatedUser(c, mappedUser)
 }
 
-func resolveWSTicketUser(ctx context.Context, rdb *redis.Client, fetcher wsUserFetcher, subject string) *entity.User {
+func resolveWSTicketUser(ctx context.Context, rdb *redis.Client, fetcher WSUserFetcher, subject string) *entity.User {
 	if fetcher == nil {
 		return &entity.User{ID: subject}
 	}
@@ -153,7 +131,7 @@ func resolveWSTicketUser(ctx context.Context, rdb *redis.Client, fetcher wsUserF
 	mapped, err := fetcher(ctx, subject)
 	if err != nil || mapped == nil {
 		if err != nil {
-			logger.Default().Debugf("Auth: failed to fetch user from Clerk: %v", err)
+			logger.Default().Debugf("Auth: failed to fetch user profile: %v", err)
 		}
 		return &entity.User{ID: subject}
 	}
@@ -163,15 +141,6 @@ func resolveWSTicketUser(ctx context.Context, rdb *redis.Client, fetcher wsUserF
 		}
 	}
 	return mapped
-}
-
-func newClerkUserClient(cfg *config.Config) *user.Client {
-	if cfg == nil || cfg.ClerkSecretKey == "" {
-		return nil
-	}
-	clerkCfg := &clerk.ClientConfig{}
-	clerkCfg.Key = clerk.String(cfg.ClerkSecretKey)
-	return user.NewClient(clerkCfg)
 }
 
 func authenticateDevUser(c fiber.Ctx) error {
@@ -187,32 +156,4 @@ func authenticateDevUser(c fiber.Ctx) error {
 		Email: "dev@example.com",
 	}
 	return attachAuthenticatedUser(c, devUser)
-}
-
-func decodeClerkUserPayload(usr any) (clerkUserPayload, bool) {
-	// Marshal through JSON so mapping does not depend on exact Clerk SDK field pointer shapes.
-	raw, err := json.Marshal(usr)
-	if err != nil {
-		return clerkUserPayload{}, false
-	}
-	var payload clerkUserPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return clerkUserPayload{}, false
-	}
-	return payload, true
-}
-
-func applyClerkUserFields(mapped *entity.User, payload clerkUserPayload) {
-	if len(payload.EmailAddresses) > 0 && payload.EmailAddresses[0].EmailAddress != "" {
-		mapped.Email = payload.EmailAddresses[0].EmailAddress
-	}
-	if payload.FirstName != "" {
-		mapped.FirstName = &payload.FirstName
-	}
-	if payload.LastName != "" {
-		mapped.LastName = &payload.LastName
-	}
-	if payload.ImageURL != "" {
-		mapped.ImageUrl = &payload.ImageURL
-	}
 }

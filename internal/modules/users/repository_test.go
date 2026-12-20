@@ -10,10 +10,12 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"my-go-app/internal/auth"
 	"my-go-app/internal/models"
 )
 
@@ -29,6 +31,8 @@ type fakeRule struct {
 	cols     []string
 	rows     [][]driver.Value
 	err      error
+	skipHits int
+	seen     int
 }
 
 func (f *fakeDB) on(contains string, cols []string, rows ...[]driver.Value) {
@@ -80,6 +84,10 @@ func (f *fakeDB) match(query string, args []driver.NamedValue) *fakeRule {
 	f.args = append(f.args, args)
 	for _, r := range f.rules {
 		if strings.Contains(query, r.contains) {
+			r.seen++
+			if r.seen <= r.skipHits {
+				continue
+			}
 			return r
 		}
 	}
@@ -115,7 +123,10 @@ func (c *fakeConn) ExecContext(_ context.Context, query string, args []driver.Na
 	if r != nil && r.err != nil {
 		return nil, r.err
 	}
-	return driver.RowsAffected(0), nil
+	if r != nil && r.rows != nil {
+		return driver.RowsAffected(len(r.rows)), nil
+	}
+	return driver.RowsAffected(1), nil
 }
 
 type fakeTx struct{}
@@ -267,6 +278,129 @@ func TestUserRepositorySearchUsers(t *testing.T) {
 		got, err := NewRepository(db).Search(ctx, "an")
 		if got != nil || !errors.Is(err, userBoom) || !strings.HasPrefix(err.Error(), "failed to search users") {
 			t.Fatalf("got %+v, %v", got, err)
+		}
+	})
+}
+
+func TestUserRepository_ProvisionOrLinkByAuthSub(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("existing AuthSub returns without writes", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.on(`"AuthSub" =`, []string{"Id", "AuthSub", "Email"}, []driver.Value{"u-existing", "sub-1", "a@b.c"})
+		got, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{AuthSub: "sub-1", Email: "a@b.c"})
+		if err != nil || got.Id != "u-existing" || f.sawQuery("UPDATE") || f.sawQuery("INSERT") {
+			t.Fatalf("got=%+v err=%v queries=%v", got, err, f.queries)
+		}
+	})
+
+	t.Run("verified email links existing unlinked row preserving Id", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.on(`LOWER("Email") = LOWER(`, []string{"Id", "AuthSub", "Email"}, []driver.Value{"u-legacy", nil, "alice@example.com"})
+		got, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{
+			AuthSub:       "sub-new",
+			Email:         "Alice@Example.com",
+			EmailVerified: true,
+		})
+		if err != nil || got.Id != "u-legacy" || got.AuthSub == nil || *got.AuthSub != "sub-new" {
+			t.Fatalf("got=%+v err=%v", got, err)
+		}
+		if !f.sawQuery("UPDATE", `"AuthSub"`) {
+			t.Fatalf("expected UPDATE to link AuthSub, queries=%v", f.queries)
+		}
+	})
+
+	t.Run("unverified email NEVER links existing row", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.on(`LOWER("Email") = LOWER(`, []string{"Id", "AuthSub", "Email"}, []driver.Value{"u-legacy", nil, "alice@example.com"})
+		_, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{
+			AuthSub:       "sub-attacker",
+			Email:         "alice@example.com",
+			EmailVerified: false,
+		})
+		if !errors.Is(err, auth.ErrEmailUnverifiedConflict) {
+			t.Fatalf("expected ErrEmailUnverifiedConflict, got %v", err)
+		}
+		if f.sawQuery("UPDATE") || f.sawQuery("INSERT") {
+			t.Fatalf("must not mutate DB on unverified email: %v", f.queries)
+		}
+	})
+
+	t.Run("ambiguous duplicate case-insensitive emails abort linking", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.on(`LOWER("Email") = LOWER(`, []string{"Id", "AuthSub", "Email"},
+			[]driver.Value{"u-legacy-1", nil, "Alice@example.com"},
+			[]driver.Value{"u-legacy-2", nil, "alice@example.com"},
+		)
+		_, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{
+			AuthSub:       "sub-new",
+			Email:         "alice@example.com",
+			EmailVerified: true,
+		})
+		if !errors.Is(err, auth.ErrIdentityConflict) || !strings.Contains(err.Error(), "ambiguous duplicate email") {
+			t.Fatalf("expected ambiguous duplicate ErrIdentityConflict, got %v", err)
+		}
+		if f.sawQuery("UPDATE") || f.sawQuery("INSERT") {
+			t.Fatalf("must not mutate DB on duplicate email match: %v", f.queries)
+		}
+	})
+
+	t.Run("already linked different AuthSub returns conflict", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.on(`LOWER("Email") = LOWER(`, []string{"Id", "AuthSub", "Email"}, []driver.Value{"u-legacy", "other-sub", "alice@example.com"})
+		_, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{
+			AuthSub:       "sub-new",
+			Email:         "alice@example.com",
+			EmailVerified: true,
+		})
+		if !errors.Is(err, auth.ErrIdentityConflict) {
+			t.Fatalf("expected ErrIdentityConflict, got %v", err)
+		}
+		if f.sawQuery("UPDATE") || f.sawQuery("INSERT") {
+			t.Fatalf("must not overwrite linked AuthSub: %v", f.queries)
+		}
+	})
+
+	t.Run("new user inserts fresh UUID row", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		got, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{
+			AuthSub:       "sub-brand-new",
+			Email:         "new@example.com",
+			EmailVerified: true,
+			FirstName:     "New",
+			ImageURL:      "javascript:alert(1)", // must be sanitized to nil
+		})
+		if err != nil || got.Id == "" || got.AuthSub == nil || *got.AuthSub != "sub-brand-new" || got.ImageUrl != nil {
+			t.Fatalf("got=%+v err=%v", got, err)
+		}
+		if !f.sawQuery("INSERT") {
+			t.Fatalf("expected INSERT, queries=%v", f.queries)
+		}
+	})
+
+	t.Run("concurrent insert 23505 race re-selects winning AuthSub row", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.rules = append(f.rules,
+			&fakeRule{contains: `"AuthSub" =`, skipHits: 1, cols: []string{"Id", "AuthSub", "Email"}, rows: [][]driver.Value{{"u-winner", "sub-race", "race@example.com"}}},
+			&fakeRule{contains: "INSERT", err: &pgconn.PgError{Code: "23505", ConstraintName: "User_AuthSub_key"}},
+		)
+		got, err := NewRepository(db).ProvisionOrLinkByAuthSub(ctx, ProvisionInput{
+			AuthSub:       "sub-race",
+			Email:         "race@example.com",
+			EmailVerified: true,
+		})
+		if err != nil || got.Id != "u-winner" {
+			t.Fatalf("got=%+v err=%v queries=%v", got, err, f.queries)
+		}
+	})
+
+	t.Run("duplicate username maps 23505 to ErrUsernameTaken", func(t *testing.T) {
+		db, f := newFakeDB(t)
+		f.onErr("UPDATE", &pgconn.PgError{Code: "23505", ConstraintName: "User_Username_lower_key"})
+		name := "dup"
+		_, err := NewRepository(db).UpdateProfile(ctx, "u1", ProfileUpdate{Username: OptionalString{Set: true, Value: &name}})
+		if !errors.Is(err, ErrUsernameTaken) {
+			t.Fatalf("expected ErrUsernameTaken, got %v", err)
 		}
 	})
 }

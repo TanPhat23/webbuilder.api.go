@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	goredis "github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"my-go-app/internal/auth"
 	"my-go-app/internal/realtime/config"
 	"my-go-app/internal/realtime/delivery/http/middleware"
 	"my-go-app/internal/realtime/delivery/ws/handlers"
@@ -28,11 +28,24 @@ func validateRuntimeConfig(cfg *config.Config) error {
 	if cfg == nil || !cfg.DevMode {
 		return nil
 	}
-	env := strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
-	if env == "production" || env == "prod" || env == "staging" || strings.HasPrefix(cfg.ClerkSecretKey, "sk_live_") {
-		return errors.New("DEV_MODE=true is forbidden in production/staging or with a live Clerk secret key")
+	if auth.IsProdEnv() {
+		return errors.New("DEV_MODE=true is forbidden in production/staging")
 	}
 	return nil
+}
+
+type mountOptions struct {
+	userFetcher middleware.WSUserFetcher
+}
+
+// MountOption customizes realtime.Mount.
+type MountOption func(*mountOptions)
+
+// WithUserFetcher configures the DB-backed user lookup for /ws ticket profiles.
+func WithUserFetcher(fetcher middleware.WSUserFetcher) MountOption {
+	return func(o *mountOptions) {
+		o.userFetcher = fetcher
+	}
 }
 
 // Mount connects the realtime engine's own PostgreSQL and Redis clients, starts
@@ -42,7 +55,13 @@ func validateRuntimeConfig(cfg *config.Config) error {
 //
 // The realtime engine keeps its own *gorm.DB: it shares tables with the API but
 // maps columns with a different naming strategy, so the two must not share one.
-func Mount(ctx context.Context, app *fiber.App) (*goredis.Client, func(), error) {
+func Mount(ctx context.Context, app *fiber.App, opts ...MountOption) (*goredis.Client, func(), error) {
+	var mOpts mountOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&mOpts)
+		}
+	}
 	lg := ulogger.Default()
 
 	cfg, err := config.Load()
@@ -96,7 +115,7 @@ func Mount(ctx context.Context, app *fiber.App) (*goredis.Client, func(), error)
 	}
 	wsHandler.SetPageChecker(repos.ElementRepo)
 	wsHandler.SetAllowedOrigins(cfg.AllowedOrigins)
-	app.Use("/ws", middleware.AuthWithRedis(cfg, rdb))
+	app.Use("/ws", middleware.AuthWithRedis(cfg, rdb, mOpts.userFetcher))
 	wsHandler.RegisterRoutes(app)
 
 	return rdb, func() {

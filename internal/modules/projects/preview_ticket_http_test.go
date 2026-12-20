@@ -118,7 +118,7 @@ func newTestPreviewApp(t *testing.T, rdb *redis.Client, secret string, proj *pre
 	h := NewPreviewTicketHandler(rdb, projSvc, elemSvc, ctGetter, ciGetter).WithInternalSecret(secret)
 
 	priv := app.Group("/api/v1", func(c fiber.Ctx) error {
-		auth.SetFiber(c, auth.Identity{UserID: "user-1", AuthMethod: "clerk"})
+		auth.SetFiber(c, auth.Identity{UserID: "user-1", AuthMethod: "zitadel"})
 		return c.Next()
 	})
 	priv.Post("/projects/:projectid/preview-ticket", h.Mint)

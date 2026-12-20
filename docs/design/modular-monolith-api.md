@@ -89,7 +89,7 @@ type Router struct {
 // Public mounts a route with NO builder authentication middleware.
 func (r *Router) Public(method, path string, handlers ...fiber.Handler)
 
-// Private mounts a route requiring builder authentication (Clerk JWT or Agent Token).
+// Private mounts a route requiring builder authentication (Zitadel JWT or Agent Token).
 func (r *Router) Private(method, path string, handlers ...fiber.Handler)
 
 // Project mounts a route requiring builder auth AND a project RBAC permission on paramName.

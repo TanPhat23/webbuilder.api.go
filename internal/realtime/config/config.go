@@ -16,7 +16,6 @@ type Config struct {
 	Database       DatabaseConfig
 	Redis          RedisConfig
 	DevMode        bool
-	ClerkSecretKey string
 	AllowedOrigins []string
 }
 
@@ -64,7 +63,6 @@ func Load() (*Config, error) {
 			DB:       envIntOrDefault("REDIS_DB", 0),
 		},
 		DevMode:        envBoolOrDefault("DEV_MODE", false),
-		ClerkSecretKey: envOrDefault("CLERK_SECRET_KEY", ""),
 		AllowedOrigins: loadAllowedOrigins(),
 	}, nil
 }

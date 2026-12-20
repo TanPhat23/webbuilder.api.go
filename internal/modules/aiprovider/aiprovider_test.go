@@ -94,7 +94,7 @@ func TestSaveListDeleteRoundTripAndSecretIsolation(t *testing.T) {
 		t.Fatalf("NewSecretBox: %v", err)
 	}
 	store := newMemStore()
-	app := newTestApp("user-1", "clerk", store, box, nil)
+	app := newTestApp("user-1", "zitadel", store, box, nil)
 
 	// Save key.
 	req := httptest.NewRequest("PUT", "/ai/providers/openai", strings.NewReader(`{"apiKey":"sk-test-12345678","defaultModel":"gpt-4o-mini"}`))

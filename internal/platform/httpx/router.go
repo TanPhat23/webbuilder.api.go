@@ -33,7 +33,7 @@ func (r *Router) Public(method, path string, handlers ...fiber.Handler) {
 	r.register(method, path, handlers)
 }
 
-// Private mounts a route requiring builder authentication (Clerk JWT or Agent Token).
+// Private mounts a route requiring builder authentication (Zitadel JWT or Agent Token).
 func (r *Router) Private(method, path string, handlers ...fiber.Handler) {
 	chain := make([]fiber.Handler, 0, 1+len(handlers))
 	if r.auth != nil {

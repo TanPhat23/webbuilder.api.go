@@ -24,7 +24,7 @@ func TestMintWSTicket_StoresSHA256AndReturns201(t *testing.T) {
 
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		auth.SetFiber(c, auth.Identity{UserID: "user-123", AuthMethod: "clerk"})
+		auth.SetFiber(c, auth.Identity{UserID: "user-123", AuthMethod: "zitadel"})
 		return c.Next()
 	})
 	h := NewWSTicketHandler(rdb)
@@ -73,7 +73,7 @@ func TestMintWSTicket_StoresSHA256AndReturns201(t *testing.T) {
 func TestMintWSTicket_Returns503WithoutRedis(t *testing.T) {
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		auth.SetFiber(c, auth.Identity{UserID: "user-123", AuthMethod: "clerk"})
+		auth.SetFiber(c, auth.Identity{UserID: "user-123", AuthMethod: "zitadel"})
 		return c.Next()
 	})
 	h := NewWSTicketHandler(nil)
@@ -95,7 +95,7 @@ func TestMintWSTicket_RejectsInvalidProjectID(t *testing.T) {
 
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
-		auth.SetFiber(c, auth.Identity{UserID: "user-123", AuthMethod: "clerk"})
+		auth.SetFiber(c, auth.Identity{UserID: "user-123", AuthMethod: "zitadel"})
 		return c.Next()
 	})
 	h := NewWSTicketHandler(rdb)
