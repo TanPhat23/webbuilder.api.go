@@ -34,6 +34,8 @@ func Fiber() fiber.Config {
 		ReadTimeout:     15 * time.Second,
 		WriteTimeout:    30 * time.Second,
 		IdleTimeout:     60 * time.Second,
+		ReadBufferSize:  64 * 1024,
+		WriteBufferSize: 16 * 1024,
 		BodyLimit:       12 * 1024 * 1024,
 		ErrorHandler:    jsonErrorHandler,
 		StructValidator: &structValidator{validate: validator.New()},

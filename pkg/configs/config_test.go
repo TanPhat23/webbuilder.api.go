@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,9 @@ func TestFiberConfigHardeningDefaults(t *testing.T) {
 	}
 	if cfg.BodyLimit != 12*1024*1024 {
 		t.Fatalf("unexpected body limit: %d", cfg.BodyLimit)
+	}
+	if cfg.ReadBufferSize < 32*1024 || cfg.WriteBufferSize < 16*1024 {
+		t.Fatalf("unexpected buffer sizes: read=%d write=%d", cfg.ReadBufferSize, cfg.WriteBufferSize)
 	}
 	if !cfg.TrustProxy || cfg.ProxyHeader != "X-Forwarded-For" {
 		t.Fatalf("expected TrustProxy with X-Forwarded-For, got TrustProxy=%v ProxyHeader=%q", cfg.TrustProxy, cfg.ProxyHeader)
@@ -103,6 +107,20 @@ func TestFiberTrustProxyResolvesForwardedIPOverTCP(t *testing.T) {
 	body2, _ := io.ReadAll(res2.Body)
 	if string(body2) == "1.2.3.4" {
 		t.Fatalf("untrusted remote IP must not be able to spoof X-Forwarded-For")
+	}
+
+	largeCookieReq, err := http.NewRequest("GET", "http://"+ln.Addr().String()+"/ip", nil)
+	if err != nil {
+		t.Fatalf("new large cookie request: %v", err)
+	}
+	largeCookieReq.Header.Set("Cookie", "wb_session.0="+strings.Repeat("a", 3800)+"; wb_session.1="+strings.Repeat("b", 3800)+"; wb_oauth="+strings.Repeat("c", 1000))
+	res3, err := http.DefaultClient.Do(largeCookieReq)
+	if err != nil {
+		t.Fatalf("large cookie request err=%v", err)
+	}
+	defer res3.Body.Close()
+	if res3.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for >8KB Cookie header over TCP, got %d", res3.StatusCode)
 	}
 }
 
