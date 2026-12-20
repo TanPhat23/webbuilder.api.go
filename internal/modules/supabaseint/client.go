@@ -101,6 +101,7 @@ type ManagementAPI interface {
 	UpdateAuthConfig(ctx context.Context, accessToken, projectRef string, uriAllowList string) error
 	PatchAuthConfig(ctx context.Context, accessToken, projectRef string, patch map[string]any) error
 	RunSQL(ctx context.Context, accessToken, projectRef, query string) ([]map[string]any, error)
+	ListAuthUsers(ctx context.Context, adminKey, projectRef string, perPage int) ([]AuthAdminUser, error)
 	CreateAuthUser(ctx context.Context, adminKey, projectRef string, req CreateAuthUserRequest) (*AuthAdminUser, error)
 	UpdateAuthUser(ctx context.Context, adminKey, projectRef, targetUserID string, req UpdateAuthUserRequest) (*AuthAdminUser, error)
 	DeleteAuthUser(ctx context.Context, adminKey, projectRef, targetUserID string) error
@@ -413,6 +414,20 @@ func (c *Client) doAuthAdminJSON(ctx context.Context, method, projectRef, path, 
 		}
 	}
 	return nil
+}
+
+func (c *Client) ListAuthUsers(ctx context.Context, adminKey, projectRef string, perPage int) ([]AuthAdminUser, error) {
+	if perPage <= 0 || perPage > 1000 {
+		perPage = 200
+	}
+	path := fmt.Sprintf("/auth/v1/admin/users?page=1&per_page=%d", perPage)
+	var res struct {
+		Users []AuthAdminUser `json:"users"`
+	}
+	if err := c.doAuthAdminJSON(ctx, http.MethodGet, projectRef, path, adminKey, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Users, nil
 }
 
 func (c *Client) CreateAuthUser(ctx context.Context, adminKey, projectRef string, req CreateAuthUserRequest) (*AuthAdminUser, error) {

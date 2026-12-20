@@ -52,6 +52,7 @@ type fakeAPI struct {
 	lastPatch      map[string]any
 	lastSQL        string
 	sqlRows        []map[string]any
+	listedUsers    []AuthAdminUser
 	createdAuthReq *CreateAuthUserRequest
 	updatedAuthReq *UpdateAuthUserRequest
 	deletedUserID  string
@@ -128,6 +129,10 @@ func (f *fakeAPI) PatchAuthConfig(_ context.Context, _, _ string, patch map[stri
 func (f *fakeAPI) RunSQL(_ context.Context, _, _, query string) ([]map[string]any, error) {
 	f.lastSQL = query
 	return f.sqlRows, nil
+}
+
+func (f *fakeAPI) ListAuthUsers(_ context.Context, _, _ string, _ int) ([]AuthAdminUser, error) {
+	return f.listedUsers, nil
 }
 
 func (f *fakeAPI) CreateAuthUser(_ context.Context, _, _ string, req CreateAuthUserRequest) (*AuthAdminUser, error) {
@@ -314,34 +319,37 @@ func TestOAuthFlowAndProjectLinking(t *testing.T) {
 		t.Fatalf("confirmation template leaked infra or missed brand: %q", tpl)
 	}
 
-	// 9b. Supabase Users & Roles (RBAC).
-	api.sqlRows = []map[string]any{
+	// 9b. Supabase Users & Roles (RBAC) via Auth Admin API (no database_read OAuth scope required).
+	api.keys = append(api.keys, APIKey{Name: "service_role", APIKey: "sb_secret_test_123", Type: "secret"})
+	api.listedUsers = []AuthAdminUser{
 		{
-			"id":             "11111111-1111-4111-8111-111111111111",
-			"email":          "alice@example.com",
-			"name":           "Alice",
-			"app_metadata":   map[string]any{"roles": []any{"admin", "customer"}, "role": "admin"},
-			"email_verified": true,
-			"created_at":     "2026-12-12T10:00:00Z",
+			ID:               "11111111-1111-4111-8111-111111111111",
+			Email:            "alice@example.com",
+			UserMetadata:     map[string]any{"full_name": "Alice"},
+			AppMetadata:      map[string]any{"roles": []any{"admin", "customer"}, "role": "admin"},
+			EmailConfirmedAt: "2026-12-12T10:00:00Z",
+			CreatedAt:        "2026-12-12T10:00:00Z",
 		},
 	}
 	sbUsers, err := svc.ListSupabaseUsers(ctx, "user-1", "proj-1", "abcdefghijklmnop")
-	if err != nil || len(sbUsers) != 1 || sbUsers[0].Email != "alice@example.com" || len(sbUsers[0].Roles) != 2 {
+	if err != nil || len(sbUsers) != 1 || sbUsers[0].Email != "alice@example.com" || len(sbUsers[0].Roles) != 2 || !sbUsers[0].EmailVerified {
 		t.Fatalf("unexpected ListSupabaseUsers: %+v err=%v", sbUsers, err)
+	}
+	if api.lastSQL != "" {
+		t.Fatalf("ListSupabaseUsers should not call RunSQL, got %q", api.lastSQL)
 	}
 	updatedUser, err := svc.UpdateSupabaseUserRoles(ctx, "user-1", "proj-1", "abcdefghijklmnop", "11111111-1111-4111-8111-111111111111", []string{"admin", "staff"})
 	if err != nil || updatedUser.ID != "11111111-1111-4111-8111-111111111111" {
 		t.Fatalf("UpdateSupabaseUserRoles failed: %+v err=%v", updatedUser, err)
 	}
-	if !strings.Contains(api.lastSQL, `["admin","staff"]`) {
-		t.Fatalf("expected roles JSON in SQL, got %q", api.lastSQL)
+	if api.updatedAuthReq == nil || api.updatedAuthReq.AppMetadata == nil || api.updatedAuthReq.AppMetadata["role"] != "admin" {
+		t.Fatalf("expected UpdateAuthUser app_metadata roles update, got %+v", api.updatedAuthReq)
 	}
 	if _, err := svc.UpdateSupabaseUserRoles(ctx, "user-1", "proj-1", "abcdefghijklmnop", "not-a-uuid", []string{"admin"}); err == nil {
 		t.Fatalf("expected error for invalid UUID")
 	}
 
 	// 9c. Create, update, and delete Supabase users via Auth Admin API.
-	api.keys = append(api.keys, APIKey{Name: "service_role", APIKey: "sb_secret_test_123", Type: "secret"})
 	createdUser, err := svc.CreateSupabaseUser(ctx, "user-1", "proj-1", CreateSupabaseUserInput{
 		ProjectRef: "abcdefghijklmnop",
 		Email:      "StoreAdmin@Example.com",
@@ -437,6 +445,12 @@ func TestClientAuthAdminHeaders(t *testing.T) {
 			_, _ = w.Write([]byte(`{"msg":"A user with this email address has already been registered"}`))
 			return
 		}
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"users": []AuthAdminUser{{ID: "uid-1", Email: "a@b.com"}},
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(AuthAdminUser{ID: "uid-1", Email: "a@b.com"})
 	}))
 	defer srv.Close()
@@ -445,6 +459,14 @@ func TestClientAuthAdminHeaders(t *testing.T) {
 	client.authBaseURLFunc = func(string) string { return srv.URL }
 
 	// Secret key must NOT be sent as Authorization: Bearer.
+	listed, err := client.ListAuthUsers(context.Background(), "sb_secret_123", "abcdefghijklmnop", 200)
+	if err != nil || len(listed) != 1 || listed[0].ID != "uid-1" {
+		t.Fatalf("ListAuthUsers failed: %+v err=%v", listed, err)
+	}
+	if lastAPIKey != "sb_secret_123" || lastAuthHeader != "" || lastMethod != http.MethodGet || lastPath != "/auth/v1/admin/users" {
+		t.Fatalf("unexpected list headers/req: apikey=%q auth=%q %s %s", lastAPIKey, lastAuthHeader, lastMethod, lastPath)
+	}
+
 	if _, err := client.CreateAuthUser(context.Background(), "sb_secret_123", "abcdefghijklmnop", CreateAuthUserRequest{
 		Email:        "a@b.com",
 		Password:     "password123",
@@ -467,7 +489,7 @@ func TestClientAuthAdminHeaders(t *testing.T) {
 
 	// 422 duplicate email maps to 409 Conflict with message preserved.
 	statusToReturn = http.StatusUnprocessableEntity
-	_, err := client.CreateAuthUser(context.Background(), "sb_secret_123", "abcdefghijklmnop", CreateAuthUserRequest{
+	_, err = client.CreateAuthUser(context.Background(), "sb_secret_123", "abcdefghijklmnop", CreateAuthUserRequest{
 		Email:        "a@b.com",
 		Password:     "password123",
 		EmailConfirm: true,

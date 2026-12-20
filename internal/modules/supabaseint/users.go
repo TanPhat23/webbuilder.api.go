@@ -3,7 +3,6 @@ package supabaseint
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -122,25 +121,7 @@ func extractRolesFromAppMetadata(raw any) []string {
 	return []string(normalized)
 }
 
-func parseSupabaseUserRow(row map[string]any) SupabaseUserSummary {
-	str := func(k string) string {
-		if v, ok := row[k].(string); ok {
-			return strings.TrimSpace(v)
-		}
-		return ""
-	}
-	verified, _ := row["email_verified"].(bool)
-	return SupabaseUserSummary{
-		ID:            str("id"),
-		Email:         str("email"),
-		Name:          str("name"),
-		Roles:         extractRolesFromAppMetadata(row["app_metadata"]),
-		EmailVerified: verified,
-		CreatedAt:     str("created_at"),
-	}
-}
-
-// ListSupabaseUsers lists up to 200 users from auth.users in the linked Supabase project.
+// ListSupabaseUsers lists up to 200 users via GoTrue Auth Admin API (requires only API Keys Read, not database_read).
 func (s *Service) ListSupabaseUsers(ctx context.Context, userID, projectID, explicitRef string) ([]SupabaseUserSummary, error) {
 	_, ref, err := s.resolveProjectAndRef(ctx, userID, projectID, explicitRef)
 	if err != nil {
@@ -150,23 +131,17 @@ func (s *Service) ListSupabaseUsers(ctx context.Context, userID, projectID, expl
 	if err != nil {
 		return nil, err
 	}
-	const query = `SELECT
-  id::text AS id,
-  COALESCE(email, '') AS email,
-  COALESCE(raw_user_meta_data->>'full_name', raw_user_meta_data->>'name', '') AS name,
-  COALESCE(raw_app_meta_data, '{}'::jsonb) AS app_metadata,
-  email_confirmed_at IS NOT NULL AS email_verified,
-  created_at::text AS created_at
-FROM auth.users
-ORDER BY created_at DESC
-LIMIT 200;`
-	rows, err := s.api.RunSQL(ctx, accessToken, ref, query)
+	adminKey, err := s.resolveAdminKey(ctx, accessToken, ref)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]SupabaseUserSummary, 0, len(rows))
-	for _, row := range rows {
-		u := parseSupabaseUserRow(row)
+	users, err := s.api.ListAuthUsers(ctx, adminKey, ref, 200)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SupabaseUserSummary, 0, len(users))
+	for i := range users {
+		u := toSupabaseUserSummary(&users[i])
 		if u.ID != "" {
 			out = append(out, u)
 		}
@@ -174,7 +149,7 @@ LIMIT 200;`
 	return out, nil
 }
 
-// UpdateSupabaseUserRoles updates raw_app_meta_data.roles and raw_app_meta_data.role for a user in auth.users.
+// UpdateSupabaseUserRoles updates app_metadata.roles and app_metadata.role via GoTrue Auth Admin API.
 func (s *Service) UpdateSupabaseUserRoles(
 	ctx context.Context,
 	userID, projectID, explicitRef, targetUserID string,
@@ -204,42 +179,25 @@ func (s *Service) UpdateSupabaseUserRoles(
 	if len(roles) == 0 {
 		roles = []string{"customer"}
 	}
-	rolesJSON, err := json.Marshal(roles)
-	if err != nil {
-		return SupabaseUserSummary{}, err
-	}
-	primaryRole := roles[0]
 
 	accessToken, err := s.validAccessToken(ctx, userID)
 	if err != nil {
 		return SupabaseUserSummary{}, err
 	}
-	// Both parsedUID (strict UUID) and roles (strict ^[a-z0-9_:-]{1,64}$) cannot contain quotes or SQL metacharacters.
-	query := fmt.Sprintf(`UPDATE auth.users
-SET raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb)
-  || jsonb_build_object('roles', '%s'::jsonb, 'role', '%s'::text),
-    updated_at = NOW()
-WHERE id = '%s'::uuid
-RETURNING
-  id::text AS id,
-  COALESCE(email, '') AS email,
-  COALESCE(raw_user_meta_data->>'full_name', raw_user_meta_data->>'name', '') AS name,
-  COALESCE(raw_app_meta_data, '{}'::jsonb) AS app_metadata,
-  email_confirmed_at IS NOT NULL AS email_verified,
-  created_at::text AS created_at;`, string(rolesJSON), primaryRole, parsedUID.String())
-
-	rows, err := s.api.RunSQL(ctx, accessToken, ref, query)
+	adminKey, err := s.resolveAdminKey(ctx, accessToken, ref)
 	if err != nil {
 		return SupabaseUserSummary{}, err
 	}
-	if len(rows) == 0 {
-		return SupabaseUserSummary{}, &CodedError{
-			Status: 404,
-			Code:   "user_not_found",
-			Detail: "Supabase user not found.",
-		}
+	updated, err := s.api.UpdateAuthUser(ctx, adminKey, ref, parsedUID.String(), UpdateAuthUserRequest{
+		AppMetadata: map[string]any{
+			"roles": roles,
+			"role":  roles[0],
+		},
+	})
+	if err != nil {
+		return SupabaseUserSummary{}, err
 	}
-	return parseSupabaseUserRow(rows[0]), nil
+	return toSupabaseUserSummary(updated), nil
 }
 
 // CreateSupabaseUser creates a new user in the linked Supabase project via GoTrue Auth Admin API.
