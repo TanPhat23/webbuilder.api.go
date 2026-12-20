@@ -3,7 +3,10 @@ package supabaseint
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -49,6 +52,10 @@ type fakeAPI struct {
 	lastPatch      map[string]any
 	lastSQL        string
 	sqlRows        []map[string]any
+	createdAuthReq *CreateAuthUserRequest
+	updatedAuthReq *UpdateAuthUserRequest
+	deletedUserID  string
+	authAdminUser  *AuthAdminUser
 	refreshCalls   int
 }
 
@@ -121,6 +128,39 @@ func (f *fakeAPI) PatchAuthConfig(_ context.Context, _, _ string, patch map[stri
 func (f *fakeAPI) RunSQL(_ context.Context, _, _, query string) ([]map[string]any, error) {
 	f.lastSQL = query
 	return f.sqlRows, nil
+}
+
+func (f *fakeAPI) CreateAuthUser(_ context.Context, _, _ string, req CreateAuthUserRequest) (*AuthAdminUser, error) {
+	cp := req
+	f.createdAuthReq = &cp
+	if f.authAdminUser != nil {
+		return f.authAdminUser, nil
+	}
+	return &AuthAdminUser{
+		ID:               "22222222-2222-4222-8222-222222222222",
+		Email:            req.Email,
+		EmailConfirmedAt: "2026-12-20T12:00:00Z",
+		UserMetadata:     req.UserMetadata,
+		AppMetadata:      req.AppMetadata,
+		CreatedAt:        "2026-12-20T12:00:00Z",
+	}, nil
+}
+
+func (f *fakeAPI) UpdateAuthUser(_ context.Context, _, _, targetUserID string, req UpdateAuthUserRequest) (*AuthAdminUser, error) {
+	cp := req
+	f.updatedAuthReq = &cp
+	return &AuthAdminUser{
+		ID:               targetUserID,
+		Email:            "admin@example.com",
+		EmailConfirmedAt: "2026-12-20T12:00:00Z",
+		UserMetadata:     req.UserMetadata,
+		AppMetadata:      req.AppMetadata,
+	}, nil
+}
+
+func (f *fakeAPI) DeleteAuthUser(_ context.Context, _, _, targetUserID string) error {
+	f.deletedUserID = targetUserID
+	return nil
 }
 
 type fakeProjects struct {
@@ -300,6 +340,61 @@ func TestOAuthFlowAndProjectLinking(t *testing.T) {
 		t.Fatalf("expected error for invalid UUID")
 	}
 
+	// 9c. Create, update, and delete Supabase users via Auth Admin API.
+	api.keys = append(api.keys, APIKey{Name: "service_role", APIKey: "sb_secret_test_123", Type: "secret"})
+	createdUser, err := svc.CreateSupabaseUser(ctx, "user-1", "proj-1", CreateSupabaseUserInput{
+		ProjectRef: "abcdefghijklmnop",
+		Email:      "StoreAdmin@Example.com",
+		Password:   "strongpass",
+		Name:       "Store Admin",
+		Roles:      []string{"admin", "staff"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSupabaseUser failed: %v", err)
+	}
+	if createdUser.Email != "storeadmin@example.com" || !createdUser.EmailVerified || len(createdUser.Roles) != 2 || createdUser.Name != "Store Admin" {
+		t.Fatalf("unexpected created user: %+v", createdUser)
+	}
+	if api.createdAuthReq == nil || !api.createdAuthReq.EmailConfirm {
+		t.Fatalf("expected EmailConfirm=true on create, got %+v", api.createdAuthReq)
+	}
+
+	if _, err := svc.CreateSupabaseUser(ctx, "user-1", "proj-1", CreateSupabaseUserInput{
+		ProjectRef: "abcdefghijklmnop",
+		Email:      "bad-email",
+		Password:   "strongpass",
+	}); err == nil {
+		t.Fatal("expected invalid email error")
+	}
+	if _, err := svc.CreateSupabaseUser(ctx, "user-1", "proj-1", CreateSupabaseUserInput{
+		ProjectRef: "abcdefghijklmnop",
+		Email:      "ok@example.com",
+		Password:   "123",
+	}); err == nil {
+		t.Fatal("expected short password error")
+	}
+
+	newName := "Lead Admin"
+	newPass := "newpassword123"
+	verified := true
+	updatedFull, err := svc.UpdateSupabaseUser(ctx, "user-1", "proj-1", "22222222-2222-4222-8222-222222222222", UpdateSupabaseUserInput{
+		ProjectRef:    "abcdefghijklmnop",
+		Name:          &newName,
+		Password:      &newPass,
+		Roles:         []string{"admin"},
+		EmailVerified: &verified,
+	})
+	if err != nil || updatedFull.Name != "Lead Admin" || api.updatedAuthReq == nil || api.updatedAuthReq.Password == nil {
+		t.Fatalf("UpdateSupabaseUser failed: %+v err=%v", updatedFull, err)
+	}
+
+	if err := svc.DeleteSupabaseUser(ctx, "user-1", "proj-1", "abcdefghijklmnop", "22222222-2222-4222-8222-222222222222"); err != nil {
+		t.Fatalf("DeleteSupabaseUser failed: %v", err)
+	}
+	if api.deletedUserID != "22222222-2222-4222-8222-222222222222" {
+		t.Fatalf("expected deleted user ID to match, got %q", api.deletedUserID)
+	}
+
 	// 10. Reject invalid project ref (SSRF / path traversal guard).
 	if _, err := svc.LinkProject(ctx, "user-1", "proj-1", "../evil", false); !errors.Is(err, ErrInvalidProjectRef) {
 		t.Fatalf("expected ErrInvalidProjectRef, got %v", err)
@@ -312,5 +407,73 @@ func TestOAuthFlowAndProjectLinking(t *testing.T) {
 	st, err = svc.Status(ctx, "user-1")
 	if err != nil || st.Connected {
 		t.Fatalf("expected disconnected status, got %+v err=%v", st, err)
+	}
+}
+
+func TestPickAdminAPIKey(t *testing.T) {
+	keys := []APIKey{
+		{Name: "anon", APIKey: "sb_publishable_abc"},
+		{Name: "service_role", APIKey: "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig"},
+	}
+	if got := pickAdminAPIKey(keys); !strings.HasPrefix(got, "eyJ") {
+		t.Fatalf("expected legacy service_role fallback, got %q", got)
+	}
+	keys = append(keys, APIKey{Name: "default", APIKey: "sb_secret_xyz", Type: "secret"})
+	if got := pickAdminAPIKey(keys); got != "sb_secret_xyz" {
+		t.Fatalf("expected sb_secret_ preference, got %q", got)
+	}
+}
+
+func TestClientAuthAdminHeaders(t *testing.T) {
+	var lastAuthHeader, lastAPIKey, lastPath, lastMethod string
+	statusToReturn := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastAuthHeader = r.Header.Get("Authorization")
+		lastAPIKey = r.Header.Get("apikey")
+		lastPath = r.URL.Path
+		lastMethod = r.Method
+		w.WriteHeader(statusToReturn)
+		if statusToReturn == http.StatusUnprocessableEntity {
+			_, _ = w.Write([]byte(`{"msg":"A user with this email address has already been registered"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(AuthAdminUser{ID: "uid-1", Email: "a@b.com"})
+	}))
+	defer srv.Close()
+
+	client := NewClient("https://api.supabase.com", "id", "secret", srv.Client())
+	client.authBaseURLFunc = func(string) string { return srv.URL }
+
+	// Secret key must NOT be sent as Authorization: Bearer.
+	if _, err := client.CreateAuthUser(context.Background(), "sb_secret_123", "abcdefghijklmnop", CreateAuthUserRequest{
+		Email:        "a@b.com",
+		Password:     "password123",
+		EmailConfirm: true,
+	}); err != nil {
+		t.Fatalf("CreateAuthUser failed: %v", err)
+	}
+	if lastAPIKey != "sb_secret_123" || lastAuthHeader != "" || lastMethod != http.MethodPost || lastPath != "/auth/v1/admin/users" {
+		t.Fatalf("unexpected secret-key headers/req: apikey=%q auth=%q %s %s", lastAPIKey, lastAuthHeader, lastMethod, lastPath)
+	}
+
+	// Legacy JWT sends both apikey and Bearer Authorization.
+	legacy := "eyJhbGciOiJIUzI1NiJ9.payload.sig"
+	if err := client.DeleteAuthUser(context.Background(), legacy, "abcdefghijklmnop", "uid-1"); err != nil {
+		t.Fatalf("DeleteAuthUser failed: %v", err)
+	}
+	if lastAPIKey != legacy || lastAuthHeader != "Bearer "+legacy || lastMethod != http.MethodDelete || lastPath != "/auth/v1/admin/users/uid-1" {
+		t.Fatalf("unexpected legacy headers/req: apikey=%q auth=%q %s %s", lastAPIKey, lastAuthHeader, lastMethod, lastPath)
+	}
+
+	// 422 duplicate email maps to 409 Conflict with message preserved.
+	statusToReturn = http.StatusUnprocessableEntity
+	_, err := client.CreateAuthUser(context.Background(), "sb_secret_123", "abcdefghijklmnop", CreateAuthUserRequest{
+		Email:        "a@b.com",
+		Password:     "password123",
+		EmailConfirm: true,
+	})
+	var coded *CodedError
+	if !errors.As(err, &coded) || coded.Status != http.StatusConflict || !strings.Contains(coded.Detail, "already been registered") {
+		t.Fatalf("expected 409 CodedError, got %+v", err)
 	}
 }

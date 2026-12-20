@@ -31,6 +31,9 @@ type Manager interface {
 	UpdateEmailBranding(ctx context.Context, userID, projectID string, in UpdateEmailBrandingInput) (EmailBrandingConfig, error)
 	ListSupabaseUsers(ctx context.Context, userID, projectID, explicitRef string) ([]SupabaseUserSummary, error)
 	UpdateSupabaseUserRoles(ctx context.Context, userID, projectID, explicitRef, targetUserID string, rawRoles []string) (SupabaseUserSummary, error)
+	CreateSupabaseUser(ctx context.Context, userID, projectID string, in CreateSupabaseUserInput) (SupabaseUserSummary, error)
+	UpdateSupabaseUser(ctx context.Context, userID, projectID, targetUserID string, in UpdateSupabaseUserInput) (SupabaseUserSummary, error)
+	DeleteSupabaseUser(ctx context.Context, userID, projectID, explicitRef, targetUserID string) error
 }
 
 // Handler serves Supabase OAuth & project-linking routes.
@@ -83,11 +86,32 @@ func (h *Handler) RegisterRoutes(r *httpx.Router) {
 		h.ListUsers,
 	)
 	r.Project(
+		fiber.MethodPost,
+		"/projects/:projectid/integrations/supabase/users",
+		"projectid",
+		authz.PermProjectSettings,
+		h.CreateUser,
+	)
+	r.Project(
+		fiber.MethodPatch,
+		"/projects/:projectid/integrations/supabase/users/:userId",
+		"projectid",
+		authz.PermProjectSettings,
+		h.UpdateUser,
+	)
+	r.Project(
 		fiber.MethodPatch,
 		"/projects/:projectid/integrations/supabase/users/:userId/roles",
 		"projectid",
 		authz.PermProjectSettings,
 		h.UpdateUserRoles,
+	)
+	r.Project(
+		fiber.MethodDelete,
+		"/projects/:projectid/integrations/supabase/users/:userId",
+		"projectid",
+		authz.PermProjectSettings,
+		h.DeleteUser,
 	)
 }
 
@@ -391,4 +415,59 @@ func (h *Handler) UpdateUserRoles(c fiber.Ctx) error {
 		return sendSupabaseError(c, err)
 	}
 	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"user": updated})
+}
+
+func (h *Handler) CreateUser(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	var req CreateSupabaseUserInput
+	if err := c.Bind().Body(&req); err != nil {
+		return err
+	}
+	projectID := c.Params("projectid")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	created, err := h.manager.CreateSupabaseUser(ctx, userID, projectID, req)
+	if err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusCreated, fiber.Map{"user": created})
+}
+
+func (h *Handler) UpdateUser(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	var req UpdateSupabaseUserInput
+	if err := c.Bind().Body(&req); err != nil {
+		return err
+	}
+	projectID := c.Params("projectid")
+	targetUserID := c.Params("userId")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	updated, err := h.manager.UpdateSupabaseUser(ctx, userID, projectID, targetUserID, req)
+	if err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"user": updated})
+}
+
+func (h *Handler) DeleteUser(c fiber.Ctx) error {
+	userID, ok, err := h.ready(c)
+	if !ok {
+		return err
+	}
+	projectID := c.Params("projectid")
+	targetUserID := c.Params("userId")
+	projectRef := strings.TrimSpace(c.Query("projectRef"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := h.manager.DeleteSupabaseUser(ctx, userID, projectID, projectRef, targetUserID); err != nil {
+		return sendSupabaseError(c, err)
+	}
+	return utils.SendJSON(c, fiber.StatusOK, fiber.Map{"ok": true})
 }

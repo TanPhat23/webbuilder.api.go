@@ -58,6 +58,24 @@ func pickPublicAPIKey(keys []APIKey) string {
 	return ""
 }
 
+func pickAdminAPIKey(keys []APIKey) string {
+	// Prefer modern secret key when available.
+	for _, k := range keys {
+		val := strings.TrimSpace(k.APIKey)
+		if val != "" && (strings.HasPrefix(val, "sb_secret_") || strings.EqualFold(strings.TrimSpace(k.Type), "secret")) {
+			return val
+		}
+	}
+	// Fall back to legacy service_role JWT.
+	for _, k := range keys {
+		val := strings.TrimSpace(k.APIKey)
+		if val != "" && (strings.EqualFold(strings.TrimSpace(k.Name), "service_role") || models.IsSupabaseServiceRoleJWT(val)) {
+			return val
+		}
+	}
+	return ""
+}
+
 func (s *Service) primarySiteOrigin(project *models.Project) string {
 	if project != nil {
 		if project.CustomDomain != nil && strings.TrimSpace(*project.CustomDomain) != "" {

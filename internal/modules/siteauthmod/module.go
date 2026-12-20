@@ -124,6 +124,7 @@ func (m *Module) RegisterRoutes(r *httpx.Router) {
 	r.Project(fiber.MethodGet, base, "projectid", authz.PermCMSView, m.ListUsers)
 	r.Project(fiber.MethodPost, base, "projectid", authz.PermCMSEdit, m.CreateUser)
 	r.Project(fiber.MethodPatch, base+"/:userId", "projectid", authz.PermCMSEdit, m.UpdateUser)
+	r.Project(fiber.MethodPost, base+"/:userId/revoke-sessions", "projectid", authz.PermCMSEdit, m.RevokeUserSessions)
 	r.Project(fiber.MethodDelete, base+"/:userId", "projectid", authz.PermCMSEdit, m.DeleteUser)
 }
 

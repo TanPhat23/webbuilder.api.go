@@ -38,3 +38,24 @@ func TestValidatePasswordBounds(t *testing.T) {
 		t.Fatal("expected >72-byte password to be rejected")
 	}
 }
+
+func TestEscapeLikePattern(t *testing.T) {
+	got := escapeLikePattern(`100%_admin\user`)
+	if got != `100\%\_admin\\user` {
+		t.Fatalf("unexpected escaped pattern: %q", got)
+	}
+}
+
+func TestNormalizeRoles(t *testing.T) {
+	roles, err := normalizeRoles([]string{" Admin ", "STAFF", "admin", ""}, []string{"customer"})
+	if err != nil || len(roles) != 2 || roles[0] != "admin" || roles[1] != "staff" {
+		t.Fatalf("unexpected roles: %+v err=%v", roles, err)
+	}
+	fallback, err := normalizeRoles(nil, []string{"customer"})
+	if err != nil || len(fallback) != 1 || fallback[0] != "customer" {
+		t.Fatalf("unexpected fallback: %+v err=%v", fallback, err)
+	}
+	if _, err := normalizeRoles([]string{"bad role!"}, []string{"customer"}); err == nil {
+		t.Fatal("expected invalid role error")
+	}
+}
