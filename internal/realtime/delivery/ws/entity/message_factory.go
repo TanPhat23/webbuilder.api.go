@@ -127,48 +127,6 @@ func (f *MessageFactory) NewProjectSyncMessage(elements []domainEntity.Element, 
 	})
 }
 
-// CreateWorkflow constructs a message for new workflow additions.
-func (f *MessageFactory) NewWorkflowCreatedMessage(workflow domainEntity.EventWorkflow) (domainEntity.Message, error) {
-	return f.NewMessage(domainEntity.TypeWorkflowCreate, domainEntity.PayloadWorkflow{
-		Workflow: workflow,
-	})
-}
-
-// UpdateWorkflow constructs a message for workflow changes.
-func (f *MessageFactory) NewWorkflowUpdatedMessage(workflow domainEntity.EventWorkflow) (domainEntity.Message, error) {
-	return f.NewMessage(domainEntity.TypeWorkflowUpdate, domainEntity.PayloadWorkflow{
-		Workflow: workflow,
-	})
-}
-
-// DeleteWorkflow constructs a message for workflow removals.
-func (f *MessageFactory) NewWorkflowDeletedMessage(workflowID string) (domainEntity.Message, error) {
-	return f.NewMessage(domainEntity.TypeWorkflowDelete, domainEntity.PayloadWorkflowDelete{
-		ID: workflowID,
-	})
-}
-
-// CreateElementWorkflow constructs a message for new element-workflow links.
-func (f *MessageFactory) NewElementWorkflowCreatedMessage(workflow domainEntity.ElementEventWorkflow) (domainEntity.Message, error) {
-	return f.NewMessage(domainEntity.TypeElementWorkflowCreate, domainEntity.PayloadElementWorkflow{
-		Workflow: workflow,
-	})
-}
-
-// UpdateElementWorkflow constructs a message for element-workflow link changes.
-func (f *MessageFactory) NewElementWorkflowUpdatedMessage(workflow domainEntity.ElementEventWorkflow) (domainEntity.Message, error) {
-	return f.NewMessage(domainEntity.TypeElementWorkflowUpdate, domainEntity.PayloadElementWorkflow{
-		Workflow: workflow,
-	})
-}
-
-// DeleteElementWorkflow constructs a message for element-workflow link removals.
-func (f *MessageFactory) NewElementWorkflowDeletedMessage(elementID string) (domainEntity.Message, error) {
-	return f.NewMessage(domainEntity.TypeElementWorkflowDelete, domainEntity.PayloadElementWorkflowDelete{
-		ElementID: elementID,
-	})
-}
-
 // NewLogicChangedMessage constructs the broadcast for a committed logic update.
 func (f *MessageFactory) NewLogicChangedMessage(payload domainEntity.PayloadLogicChanged) (domainEntity.Message, error) {
 	return f.NewMessage(domainEntity.TypeLogicUpdate, payload)

@@ -15,6 +15,7 @@ import (
 	"my-go-app/internal/models"
 	"my-go-app/internal/platform/events"
 	"my-go-app/internal/siteauth"
+	"my-go-app/pkg/utils"
 )
 
 // PublicItemsPage is the paginated response returned by public collection listing endpoints.
@@ -523,22 +524,5 @@ func (s *PublicCollectionService) DeleteItemForVisitor(ctx context.Context, proj
 
 // FlattenContentItem turns a ContentItem and its preloaded field values into a flat public response map.
 func FlattenContentItem(item *models.ContentItem) map[string]any {
-	flattened := map[string]any{
-		"contentTypeId": item.ContentTypeId,
-		"createdAt":     item.CreatedAt,
-		"id":            item.Id,
-		"published":     item.Published,
-		"slug":          item.Slug,
-		"title":         item.Title,
-		"updatedAt":     item.UpdatedAt,
-	}
-	if item.SiteUserId != nil && *item.SiteUserId != "" {
-		flattened["siteUserId"] = *item.SiteUserId
-	}
-	for _, fv := range item.FieldValues {
-		if fv.Field != nil && fv.Field.Name != "" {
-			flattened[fv.Field.Name] = fv.Value
-		}
-	}
-	return flattened
+	return utils.FlattenPublicContentItem(item)
 }

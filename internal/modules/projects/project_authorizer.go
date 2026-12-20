@@ -19,45 +19,17 @@ type Authorizer = authz.Authorizer
 
 var _ httpx.ProjectAuthorizer = (*Authorizer)(nil)
 
-type projectAccessLookup struct {
-	projects ProjectAccessReader
-}
-
 // NewAuthorizer creates an *Authorizer backed by projects.
 func NewAuthorizer(projects ProjectAccessReader) *Authorizer {
-	return authz.NewAuthorizer(&projectAccessLookup{projects: projects})
-}
-
-func (l *projectAccessLookup) LookupProjectAccess(ctx context.Context, projectID, userID string) (*authz.SubjectAccess, error) {
-	if l.projects == nil {
-		return nil, errors.New("project repository is not configured")
-	}
-	access, err := l.projects.GetAccess(ctx, projectID, userID)
-	if err != nil {
+	return httpx.NewProjectAccessAuthorizer(projects, func(err error) error {
 		if errors.Is(err, ErrProjectNotFound) {
-			return nil, authz.ErrNotFound
+			return authz.ErrNotFound
 		}
 		if errors.Is(err, ErrProjectUnauthorized) {
-			return nil, authz.ErrForbidden
+			return authz.ErrForbidden
 		}
-		return nil, err
-	}
-	if access == nil {
-		return nil, authz.ErrNotFound
-	}
-	role := authz.Role(access.Role)
-	perms := access.Permissions
-	if len(perms) == 0 {
-		perms = authz.PermissionsForRole(role)
-	}
-	return &authz.SubjectAccess{
-		UserID:         userID,
-		ProjectID:      projectID,
-		Role:           role,
-		IsOwner:        access.IsOwner,
-		IsCollaborator: access.IsCollaborator,
-		Permissions:    perms,
-	}, nil
+		return err
+	})
 }
 
 func authorizeProjectPerm(ctx context.Context, projects ProjectAccessReader, projectID, userID string, perm authz.Permission) (*authz.SubjectAccess, error) {

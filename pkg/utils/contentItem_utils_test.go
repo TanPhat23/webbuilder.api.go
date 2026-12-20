@@ -80,3 +80,40 @@ func TestFlattenContentItemsKeepsEachItemDistinct(t *testing.T) {
 		t.Errorf("nil input should give an empty non-nil slice, got %#v", out)
 	}
 }
+
+func TestFlattenContentItemSkipsNilField(t *testing.T) {
+	item := &models.ContentItem{
+		Id:    "i-nil",
+		Title: "NilField",
+		FieldValues: []models.ContentFieldValue{
+			{Field: nil, Value: strp("ignored")},
+			{Field: &models.ContentField{Name: ""}, Value: strp("also-ignored")},
+			{Field: &models.ContentField{Name: "kept"}, Value: strp("ok")},
+		},
+	}
+
+	got := FlattenContentItem(item)
+	if got["kept"] == nil || *got["kept"].(*string) != "ok" {
+		t.Errorf("expected kept=ok, got %#v", got["kept"])
+	}
+	if _, exists := got[""]; exists {
+		t.Errorf("unnamed field must not be emitted: %v", got)
+	}
+
+	pub := FlattenPublicContentItem(item)
+	if _, hasCT := pub["contentType"]; hasCT {
+		t.Errorf("public payload must omit contentType: %v", pub)
+	}
+	if _, hasSiteUser := pub["siteUserId"]; hasSiteUser {
+		t.Errorf("public payload must omit empty siteUserId: %v", pub)
+	}
+	if pub["kept"] == nil || *pub["kept"].(*string) != "ok" {
+		t.Errorf("expected public kept=ok, got %#v", pub["kept"])
+	}
+
+	item.SiteUserId = strp("su-1")
+	pubWithUser := FlattenPublicContentItem(item)
+	if pubWithUser["siteUserId"] != "su-1" {
+		t.Errorf("expected siteUserId=su-1, got %#v", pubWithUser["siteUserId"])
+	}
+}

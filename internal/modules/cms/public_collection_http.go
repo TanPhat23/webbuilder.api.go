@@ -182,45 +182,9 @@ func (h *PublicCollectionHandler) DeletePublicItem(c fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
-func isEmptyFieldConfig(c models.FieldConfig) bool {
-	return len(c.Options) == 0 &&
-		c.TargetCollectionID == "" &&
-		!c.Multiple &&
-		c.Min == nil &&
-		c.Max == nil &&
-		c.DefaultValue == nil &&
-		!c.Unique &&
-		c.Placeholder == "" &&
-		c.HelpText == ""
-}
-
 // CollectionSchemaOf describes a collection's fields, in their stored order.
 func CollectionSchemaOf(ct *models.ContentType) CollectionSchema {
-	fields := make([]CollectionSchemaField, 0, len(ct.Fields))
-	for _, f := range ct.Fields {
-		var cfg *models.FieldConfig
-		if !isEmptyFieldConfig(f.Config) {
-			c := f.Config
-			cfg = &c
-		}
-		fields = append(fields, CollectionSchemaField{
-			Name:     f.Name,
-			Slug:     f.Slug,
-			Type:     f.Type,
-			Required: f.Required,
-			Position: f.Position,
-			Config:   cfg,
-		})
-	}
-	return CollectionSchema{
-		ID:           ct.Id,
-		Slug:         ct.Slug,
-		Name:         ct.Name,
-		Kind:         ct.Kind,
-		SlugField:    ct.SlugField,
-		AccessPolicy: ct.EffectiveAccessPolicy(),
-		Fields:       fields,
-	}
+	return models.CollectionSchemaOf(ct)
 }
 
 // PublicCollectionSchemaHandler serves the schema of a published project's collection.

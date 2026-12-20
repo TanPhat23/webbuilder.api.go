@@ -93,22 +93,7 @@ type BulkContentItemsRequest struct {
 }
 
 // CollectionSchemaField is one field of a collection as sites and page code see it.
-type CollectionSchemaField struct {
-	Name     string              `json:"name"`
-	Slug     string              `json:"slug,omitempty"`
-	Type     string              `json:"type"`
-	Required bool                `json:"required"`
-	Position int                 `json:"position,omitempty"`
-	Config   *models.FieldConfig `json:"config,omitempty"`
-}
+type CollectionSchemaField = models.CollectionSchemaField
 
 // CollectionSchema names a collection and lists its fields, so sites can type item values.
-type CollectionSchema struct {
-	ID           string                     `json:"id"`
-	Slug         string                     `json:"slug"`
-	Name         string                     `json:"name"`
-	Kind         models.CollectionKind      `json:"kind,omitempty"`
-	SlugField    *string                    `json:"slugField,omitempty"`
-	AccessPolicy models.ContentAccessPolicy `json:"accessPolicy"`
-	Fields       []CollectionSchemaField    `json:"fields"`
-}
+type CollectionSchema = models.CollectionSchema

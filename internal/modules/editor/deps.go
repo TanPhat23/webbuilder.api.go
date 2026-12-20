@@ -11,6 +11,7 @@ import (
 
 	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
+	"my-go-app/internal/platform/httpx"
 	"my-go-app/pkg/utils"
 )
 
@@ -64,44 +65,16 @@ func isProjectUnauthorized(err error) bool {
 		strings.Contains(err.Error(), "unauthorized")
 }
 
-type projectAccessLookup struct {
-	projects ProjectAccess
-}
-
 func newProjectAuthorizer(projects ProjectAccess) *authz.Authorizer {
-	return authz.NewAuthorizer(&projectAccessLookup{projects: projects})
-}
-
-func (l *projectAccessLookup) LookupProjectAccess(ctx context.Context, projectID, userID string) (*authz.SubjectAccess, error) {
-	if l.projects == nil {
-		return nil, errors.New("project repository is not configured")
-	}
-	access, err := l.projects.GetAccess(ctx, projectID, userID)
-	if err != nil {
+	return httpx.NewProjectAccessAuthorizer(projects, func(err error) error {
 		if isProjectNotFound(err) {
-			return nil, authz.ErrNotFound
+			return authz.ErrNotFound
 		}
 		if isProjectUnauthorized(err) {
-			return nil, authz.ErrForbidden
+			return authz.ErrForbidden
 		}
-		return nil, err
-	}
-	if access == nil {
-		return nil, authz.ErrNotFound
-	}
-	role := authz.Role(access.Role)
-	perms := access.Permissions
-	if len(perms) == 0 {
-		perms = authz.PermissionsForRole(role)
-	}
-	return &authz.SubjectAccess{
-		UserID:         userID,
-		ProjectID:      projectID,
-		Role:           role,
-		IsOwner:        access.IsOwner,
-		IsCollaborator: access.IsCollaborator,
-		Permissions:    perms,
-	}, nil
+		return err
+	})
 }
 
 func authorizeProjectPerm(ctx context.Context, projects ProjectAccess, projectID, userID string, perm authz.Permission) (*authz.SubjectAccess, error) {
@@ -164,20 +137,4 @@ func projectAccessFiberError(err error, internalMsg string) error {
 		return fiber.NewError(status, message)
 	}
 	return fiber.NewError(http.StatusInternalServerError, internalMsg)
-}
-
-// normalizeUpdateColumns maps JSON-style field names to model field names.
-func normalizeUpdateColumns(updates map[string]any) {
-	for key, value := range updates {
-		if key == "" {
-			continue
-		}
-		column := strings.ToUpper(key[:1]) + key[1:]
-		if column != key {
-			if _, exists := updates[column]; !exists {
-				updates[column] = value
-			}
-			delete(updates, key)
-		}
-	}
 }

@@ -342,28 +342,9 @@ func (h *ContentItemHandler) GetPublicBySlug(c fiber.Ctx) error {
 }
 
 func (h *ContentItemHandler) flattenContentItem(item *models.ContentItem) map[string]any {
-	flattened := map[string]any{
-		"contentTypeId": item.ContentTypeId,
-		"createdAt":     item.CreatedAt,
-		"id":            item.Id,
-		"published":     item.Published,
-		"slug":          item.Slug,
-		"title":         item.Title,
-		"updatedAt":     item.UpdatedAt,
-		"contentType":   item.ContentType,
-	}
-	for _, fv := range item.FieldValues {
-		if fv.Field != nil && fv.Field.Name != "" {
-			flattened[fv.Field.Name] = fv.Value
-		}
-	}
-	return flattened
+	return utils.FlattenContentItem(item)
 }
 
 func (h *ContentItemHandler) flattenContentItems(items []models.ContentItem) []map[string]any {
-	flattened := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		flattened = append(flattened, h.flattenContentItem(&item))
-	}
-	return flattened
+	return utils.FlattenContentItems(items)
 }

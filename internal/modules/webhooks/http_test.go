@@ -11,7 +11,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"my-go-app/internal/auth"
-	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
 	"my-go-app/internal/platform/httpx"
 	"my-go-app/pkg/configs"
@@ -29,7 +28,7 @@ func newWebhookTestApp(t *testing.T, mod *Module, projects ProjectAccessGetter, 
 		auth.SetFiber(c, auth.Identity{UserID: userID})
 		return c.Next()
 	}
-	authorizer := authz.NewAuthorizer(&projectAccessLookup{projects: projects})
+	authorizer := httpx.NewProjectAccessAuthorizer(projects, nil)
 	router := httpx.NewRouter(api, authMW, authorizer)
 	mod.RegisterRoutes(router)
 	return app

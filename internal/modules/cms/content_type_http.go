@@ -119,8 +119,9 @@ func (h *ContentTypeHandler) Create(c fiber.Ctx) error {
 		slug = *req.Slug
 	}
 
-	kind, err := models.NormalizeCollectionKind("")
+	kind, _ := models.NormalizeCollectionKind("")
 	if req.Kind != nil {
+		var err error
 		kind, err = models.NormalizeCollectionKind(*req.Kind)
 		if err != nil {
 			return utils.SendJSON(c, fiber.StatusBadRequest, fiber.Map{"error": err.Error()})

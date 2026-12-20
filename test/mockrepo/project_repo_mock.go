@@ -218,3 +218,87 @@ func (m *MockProjectRepo) TransferOwnership(ctx context.Context, projectID, curr
 	}
 	return nil
 }
+
+func (m *MockProjectRepo) SetGetPublicByDomain(fn func(context.Context, string) (*models.Project, error)) *MockProjectRepo {
+	m.Set("GetPublicByDomain", fn)
+	return m
+}
+
+func (m *MockProjectRepo) GetPublicByDomain(ctx context.Context, domain string) (*models.Project, error) {
+	if fn := m.Get("GetPublicByDomain"); fn != nil {
+		return fn.(func(context.Context, string) (*models.Project, error))(ctx, domain)
+	}
+	return nil, nil
+}
+
+func (m *MockProjectRepo) SetCreatePublishSnapshot(fn func(context.Context, string, string, string) (*models.PublishSnapshot, *models.Project, error)) *MockProjectRepo {
+	m.Set("CreatePublishSnapshot", fn)
+	return m
+}
+
+func (m *MockProjectRepo) CreatePublishSnapshot(ctx context.Context, projectID, userID, note string) (*models.PublishSnapshot, *models.Project, error) {
+	if fn := m.Get("CreatePublishSnapshot"); fn != nil {
+		return fn.(func(context.Context, string, string, string) (*models.PublishSnapshot, *models.Project, error))(ctx, projectID, userID, note)
+	}
+	return nil, nil, nil
+}
+
+func (m *MockProjectRepo) SetUnpublish(fn func(context.Context, string) (*models.Project, error)) *MockProjectRepo {
+	m.Set("Unpublish", fn)
+	return m
+}
+
+func (m *MockProjectRepo) Unpublish(ctx context.Context, projectID string) (*models.Project, error) {
+	if fn := m.Get("Unpublish"); fn != nil {
+		return fn.(func(context.Context, string) (*models.Project, error))(ctx, projectID)
+	}
+	return nil, nil
+}
+
+func (m *MockProjectRepo) SetListPublishSnapshots(fn func(context.Context, string) ([]models.PublishSnapshotSummary, error)) *MockProjectRepo {
+	m.Set("ListPublishSnapshots", fn)
+	return m
+}
+
+func (m *MockProjectRepo) ListPublishSnapshots(ctx context.Context, projectID string) ([]models.PublishSnapshotSummary, error) {
+	if fn := m.Get("ListPublishSnapshots"); fn != nil {
+		return fn.(func(context.Context, string) ([]models.PublishSnapshotSummary, error))(ctx, projectID)
+	}
+	return nil, nil
+}
+
+func (m *MockProjectRepo) SetRollbackPublishSnapshot(fn func(context.Context, string, string) (*models.Project, error)) *MockProjectRepo {
+	m.Set("RollbackPublishSnapshot", fn)
+	return m
+}
+
+func (m *MockProjectRepo) RollbackPublishSnapshot(ctx context.Context, projectID, snapshotID string) (*models.Project, error) {
+	if fn := m.Get("RollbackPublishSnapshot"); fn != nil {
+		return fn.(func(context.Context, string, string) (*models.Project, error))(ctx, projectID, snapshotID)
+	}
+	return nil, nil
+}
+
+func (m *MockProjectRepo) SetUpdateCustomDomain(fn func(context.Context, string, *string, *string) (*models.Project, error)) *MockProjectRepo {
+	m.Set("UpdateCustomDomain", fn)
+	return m
+}
+
+func (m *MockProjectRepo) UpdateCustomDomain(ctx context.Context, projectID string, domain *string, token *string) (*models.Project, error) {
+	if fn := m.Get("UpdateCustomDomain"); fn != nil {
+		return fn.(func(context.Context, string, *string, *string) (*models.Project, error))(ctx, projectID, domain, token)
+	}
+	return nil, nil
+}
+
+func (m *MockProjectRepo) SetMarkCustomDomainVerified(fn func(context.Context, string) (*models.Project, error)) *MockProjectRepo {
+	m.Set("MarkCustomDomainVerified", fn)
+	return m
+}
+
+func (m *MockProjectRepo) MarkCustomDomainVerified(ctx context.Context, projectID string) (*models.Project, error) {
+	if fn := m.Get("MarkCustomDomainVerified"); fn != nil {
+		return fn.(func(context.Context, string) (*models.Project, error))(ctx, projectID)
+	}
+	return nil, nil
+}

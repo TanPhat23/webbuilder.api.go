@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"my-go-app/internal/models"
+	"my-go-app/pkg/utils"
 )
 
 // ContentFieldRepository defines persistence operations for CMS content fields.
@@ -95,7 +96,7 @@ func (r *GormContentFieldRepository) Update(ctx context.Context, id string, upda
 		return nil, err
 	}
 
-	normalizeUpdateColumns(updates)
+	utils.NormalizeUpdateColumns(updates)
 	if newName, ok := updates["Name"].(string); ok {
 		count, err := gorm.G[models.ContentField](r.db).
 			Where("\"ContentTypeId\" = ? AND \"Name\" = ? AND \"Id\" != ?", existing.ContentTypeId, newName, id).

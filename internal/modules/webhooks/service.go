@@ -19,11 +19,12 @@ import (
 	"time"
 
 	"github.com/lucsky/cuid"
-	"gorm.io/gorm"
 
 	"my-go-app/internal/authz"
 	"my-go-app/internal/models"
 	"my-go-app/internal/platform/events"
+	"my-go-app/internal/platform/httpx"
+	"my-go-app/pkg/utils"
 )
 
 const (
@@ -82,64 +83,11 @@ func generateWebhookSecret() (string, error) {
 
 // FlattenContentItem turns a ContentItem and its preloaded field values into a flat webhook payload map.
 func FlattenContentItem(item *models.ContentItem) map[string]any {
-	flattened := map[string]any{
-		"contentTypeId": item.ContentTypeId,
-		"createdAt":     item.CreatedAt,
-		"id":            item.Id,
-		"published":     item.Published,
-		"slug":          item.Slug,
-		"title":         item.Title,
-		"updatedAt":     item.UpdatedAt,
-	}
-	if item.SiteUserId != nil && *item.SiteUserId != "" {
-		flattened["siteUserId"] = *item.SiteUserId
-	}
-	for _, fv := range item.FieldValues {
-		if fv.Field != nil && fv.Field.Name != "" {
-			flattened[fv.Field.Name] = fv.Value
-		}
-	}
-	return flattened
-}
-
-type projectAccessLookup struct {
-	projects ProjectAccessGetter
-}
-
-func (l *projectAccessLookup) LookupProjectAccess(ctx context.Context, projectID, userID string) (*authz.SubjectAccess, error) {
-	if l.projects == nil {
-		return nil, errors.New("project repository is not configured")
-	}
-	access, err := l.projects.GetAccess(ctx, projectID, userID)
-	if err != nil {
-		if errors.Is(err, authz.ErrNotFound) || errors.Is(err, gorm.ErrRecordNotFound) || strings.Contains(err.Error(), "project not found") {
-			return nil, authz.ErrNotFound
-		}
-		if errors.Is(err, authz.ErrForbidden) || strings.Contains(err.Error(), "unauthorized") {
-			return nil, authz.ErrForbidden
-		}
-		return nil, err
-	}
-	if access == nil {
-		return nil, authz.ErrNotFound
-	}
-	role := authz.Role(access.Role)
-	perms := access.Permissions
-	if len(perms) == 0 {
-		perms = authz.PermissionsForRole(role)
-	}
-	return &authz.SubjectAccess{
-		UserID:         userID,
-		ProjectID:      projectID,
-		Role:           role,
-		IsOwner:        access.IsOwner,
-		IsCollaborator: access.IsCollaborator,
-		Permissions:    perms,
-	}, nil
+	return utils.FlattenPublicContentItem(item)
 }
 
 func authorizeProjectPerm(ctx context.Context, projects ProjectAccessGetter, projectID, userID string, perm authz.Permission) (*authz.SubjectAccess, error) {
-	return authz.NewAuthorizer(&projectAccessLookup{projects: projects}).Authorize(ctx, projectID, userID, perm)
+	return httpx.NewProjectAccessAuthorizer(projects, nil).Authorize(ctx, projectID, userID, perm)
 }
 
 // Service manages project webhooks, event emissions, and outbound HTTP deliveries with retries.

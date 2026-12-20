@@ -63,10 +63,6 @@ func attachIdentity(c fiber.Ctx, id auth.Identity) {
 	c.SetContext(ctx)
 }
 
-func Authenticate(c fiber.Ctx) error {
-	return NewAuthenticate(nil)(c)
-}
-
 // NewAuthenticate enforces builder authentication (Clerk JWT, agent token, or test bypass)
 // on every request that reaches it. Public vs. private access is declared per route via httpx.Router.
 func NewAuthenticate(tokenLookup AgentTokenLookup) fiber.Handler {

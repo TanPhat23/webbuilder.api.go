@@ -221,135 +221,23 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess appdata
 	var computedTotal int64
 
 	err = s.AppData.WithAppTx(ctx, projectID, actionSess, func(tx *gorm.DB) error {
-		placeholders := make([]string, len(productIDs))
-		args := make([]any, len(productIDs))
-		for i, id := range productIDs {
-			placeholders[i] = "?"
-			args[i] = id
-		}
-
-		stockExpr := "0::bigint"
-		if hasStock {
-			stockExpr = `COALESCE("stock", 0)::bigint`
-		}
-		selectSQL := fmt.Sprintf(
-			`SELECT "id"::text, "name"::text, "price"::bigint, %s FROM %s WHERE "id" IN (%s) ORDER BY "id" FOR UPDATE`,
-			stockExpr,
-			appdata.Qualified(schemaName, "products"),
-			strings.Join(placeholders, ", "),
-		)
-
-		rows, err := tx.Raw(selectSQL, args...).Rows()
+		found, total, err := lockAndPriceProducts(tx, schemaName, hasStock, productIDs, qtyByProduct)
 		if err != nil {
 			return err
-		}
-		found := make(map[string]lockedProduct, len(productIDs))
-		for rows.Next() {
-			var p lockedProduct
-			if err := rows.Scan(&p.ID, &p.Name, &p.Price, &p.Stock); err != nil {
-				rows.Close()
-				return err
-			}
-			found[p.ID] = p
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-
-		var total int64
-		for _, pid := range productIDs {
-			p, ok := found[pid]
-			if !ok {
-				return fmt.Errorf("%w: %s", ErrProductNotFound, pid)
-			}
-			qty := qtyByProduct[pid]
-			if hasStock && p.Stock < qty {
-				return &StockError{
-					ProductID:   p.ID,
-					ProductName: p.Name,
-					Available:   p.Stock,
-					Requested:   qty,
-				}
-			}
-			if p.Price < 0 {
-				return fmt.Errorf("%w: product %q has a negative price", ErrInvalidAction, p.Name)
-			}
-			if p.Price > 0 && qty > math.MaxInt64/p.Price {
-				return fmt.Errorf("%w: order total overflows", ErrInvalidAction)
-			}
-			lineTotal := p.Price * qty
-			if total > math.MaxInt64-lineTotal {
-				return fmt.Errorf("%w: order total overflows", ErrInvalidAction)
-			}
-			total += lineTotal
 		}
 		computedTotal = total
 
 		if hasStock {
-			updateStockSQL := fmt.Sprintf(
-				`UPDATE %s SET "stock" = "stock" - ?, "updated_at" = now() WHERE "id" = ?`,
-				appdata.Qualified(schemaName, "products"),
-			)
-			for _, pid := range productIDs {
-				if err := tx.Exec(updateStockSQL, qtyByProduct[pid], pid).Error; err != nil {
-					return err
-				}
+			if err := decrementStock(tx, schemaName, productIDs, qtyByProduct); err != nil {
+				return err
 			}
 		}
 
-		orderValues := map[string]any{
-			"customer_name":    in.CustomerName,
-			"email":            in.Email,
-			"shipping_address": in.ShippingAddress,
-			"status":           "pending",
-			"total":            total,
-		}
-		if hasPhone && in.Phone != "" {
-			orderValues["phone"] = in.Phone
-		}
-		if hasNote && in.Note != "" {
-			orderValues["note"] = in.Note
-		}
-		orderQ, err := appdata.CompileInsert(schemaName, st.Schema, "orders", orderValues, sess.UserID)
+		res, err := insertOrderWithItems(tx, schemaName, st.Schema, in, sess.UserID, hasPhone, hasNote, total, productIDs, found, qtyByProduct)
 		if err != nil {
 			return err
 		}
-		orderRows, err := appdata.RunMutation(tx, orderQ)
-		if err != nil {
-			return err
-		}
-		if len(orderRows) != 1 {
-			return appdata.ErrNotPermitted
-		}
-		orderRow := orderRows[0]
-		orderID, _ := orderRow["id"].(string)
-
-		itemRows := make([]appdata.Row, 0, len(productIDs))
-		for _, pid := range productIDs {
-			p := found[pid]
-			lineQ, err := appdata.CompileInsert(schemaName, st.Schema, "order_items", map[string]any{
-				"order_id":     orderID,
-				"product_id":   p.ID,
-				"product_name": p.Name,
-				"unit_price":   p.Price,
-				"quantity":     qtyByProduct[pid],
-			}, sess.UserID)
-			if err != nil {
-				return err
-			}
-			saved, err := appdata.RunMutation(tx, lineQ)
-			if err != nil {
-				return err
-			}
-			if len(saved) != 1 {
-				return appdata.ErrNotPermitted
-			}
-			itemRows = append(itemRows, saved[0])
-		}
-
-		result = PlaceOrderResult{Order: orderRow, Items: itemRows}
+		result = res
 		return nil
 	})
 	if err != nil {
@@ -373,4 +261,161 @@ func (s *Service) PlaceOrder(ctx context.Context, projectID string, sess appdata
 	}
 
 	return result, nil
+}
+
+func lockAndPriceProducts(
+	tx *gorm.DB,
+	schemaName string,
+	hasStock bool,
+	productIDs []string,
+	qtyByProduct map[string]int64,
+) (map[string]lockedProduct, int64, error) {
+	placeholders := make([]string, len(productIDs))
+	args := make([]any, len(productIDs))
+	for i, id := range productIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+
+	stockExpr := "0::bigint"
+	if hasStock {
+		stockExpr = `COALESCE("stock", 0)::bigint`
+	}
+	selectSQL := fmt.Sprintf(
+		`SELECT "id"::text, "name"::text, "price"::bigint, %s FROM %s WHERE "id" IN (%s) ORDER BY "id" FOR UPDATE`,
+		stockExpr,
+		appdata.Qualified(schemaName, "products"),
+		strings.Join(placeholders, ", "),
+	)
+
+	rows, err := tx.Raw(selectSQL, args...).Rows()
+	if err != nil {
+		return nil, 0, err
+	}
+	found := make(map[string]lockedProduct, len(productIDs))
+	for rows.Next() {
+		var p lockedProduct
+		if err := rows.Scan(&p.ID, &p.Name, &p.Price, &p.Stock); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		found[p.ID] = p
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close()
+
+	var total int64
+	for _, pid := range productIDs {
+		p, ok := found[pid]
+		if !ok {
+			return nil, 0, fmt.Errorf("%w: %s", ErrProductNotFound, pid)
+		}
+		qty := qtyByProduct[pid]
+		if hasStock && p.Stock < qty {
+			return nil, 0, &StockError{
+				ProductID:   p.ID,
+				ProductName: p.Name,
+				Available:   p.Stock,
+				Requested:   qty,
+			}
+		}
+		if p.Price < 0 {
+			return nil, 0, fmt.Errorf("%w: product %q has a negative price", ErrInvalidAction, p.Name)
+		}
+		if p.Price > 0 && qty > math.MaxInt64/p.Price {
+			return nil, 0, fmt.Errorf("%w: order total overflows", ErrInvalidAction)
+		}
+		lineTotal := p.Price * qty
+		if total > math.MaxInt64-lineTotal {
+			return nil, 0, fmt.Errorf("%w: order total overflows", ErrInvalidAction)
+		}
+		total += lineTotal
+	}
+	return found, total, nil
+}
+
+func decrementStock(
+	tx *gorm.DB,
+	schemaName string,
+	productIDs []string,
+	qtyByProduct map[string]int64,
+) error {
+	updateStockSQL := fmt.Sprintf(
+		`UPDATE %s SET "stock" = "stock" - ?, "updated_at" = now() WHERE "id" = ?`,
+		appdata.Qualified(schemaName, "products"),
+	)
+	for _, pid := range productIDs {
+		if err := tx.Exec(updateStockSQL, qtyByProduct[pid], pid).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertOrderWithItems(
+	tx *gorm.DB,
+	schemaName string,
+	schema appdata.Schema,
+	in PlaceOrderInput,
+	userID string,
+	hasPhone, hasNote bool,
+	total int64,
+	productIDs []string,
+	found map[string]lockedProduct,
+	qtyByProduct map[string]int64,
+) (PlaceOrderResult, error) {
+	orderValues := map[string]any{
+		"customer_name":    in.CustomerName,
+		"email":            in.Email,
+		"shipping_address": in.ShippingAddress,
+		"status":           "pending",
+		"total":            total,
+	}
+	if hasPhone && in.Phone != "" {
+		orderValues["phone"] = in.Phone
+	}
+	if hasNote && in.Note != "" {
+		orderValues["note"] = in.Note
+	}
+	orderQ, err := appdata.CompileInsert(schemaName, schema, "orders", orderValues, userID)
+	if err != nil {
+		return PlaceOrderResult{}, err
+	}
+	orderRows, err := appdata.RunMutation(tx, orderQ)
+	if err != nil {
+		return PlaceOrderResult{}, err
+	}
+	if len(orderRows) != 1 {
+		return PlaceOrderResult{}, appdata.ErrNotPermitted
+	}
+	orderRow := orderRows[0]
+	orderID, _ := orderRow["id"].(string)
+
+	itemRows := make([]appdata.Row, 0, len(productIDs))
+	for _, pid := range productIDs {
+		p := found[pid]
+		lineQ, err := appdata.CompileInsert(schemaName, schema, "order_items", map[string]any{
+			"order_id":     orderID,
+			"product_id":   p.ID,
+			"product_name": p.Name,
+			"unit_price":   p.Price,
+			"quantity":     qtyByProduct[pid],
+		}, userID)
+		if err != nil {
+			return PlaceOrderResult{}, err
+		}
+		saved, err := appdata.RunMutation(tx, lineQ)
+		if err != nil {
+			return PlaceOrderResult{}, err
+		}
+		if len(saved) != 1 {
+			return PlaceOrderResult{}, appdata.ErrNotPermitted
+		}
+		itemRows = append(itemRows, saved[0])
+	}
+
+	return PlaceOrderResult{Order: orderRow, Items: itemRows}, nil
 }

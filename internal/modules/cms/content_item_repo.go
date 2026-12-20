@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"my-go-app/internal/models"
+	"my-go-app/pkg/utils"
 )
 
 // ContentItemRepository defines persistence operations for CMS content items.
@@ -147,7 +148,7 @@ func insertContentFieldValues(ctx context.Context, tx *gorm.DB, contentItemID st
 }
 
 func applyContentItemUpdates(ctx context.Context, tx *gorm.DB, existing *models.ContentItem, updates map[string]any) error {
-	normalizeUpdateColumns(updates)
+	utils.NormalizeUpdateColumns(updates)
 	if newSlug, ok := updates["Slug"].(string); ok {
 		count, err := gorm.G[models.ContentItem](tx).
 			Where("\"ContentTypeId\" = ? AND \"Slug\" = ? AND \"Id\" != ?", existing.ContentTypeId, newSlug, existing.Id).

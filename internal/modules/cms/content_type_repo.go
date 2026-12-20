@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -12,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"my-go-app/internal/models"
+	"my-go-app/pkg/utils"
 )
 
 const (
@@ -41,21 +41,6 @@ type GormContentTypeRepository struct {
 // NewContentTypeRepository constructs a GORM-backed ContentTypeRepository.
 func NewContentTypeRepository(db *gorm.DB) *GormContentTypeRepository {
 	return &GormContentTypeRepository{db: db}
-}
-
-func normalizeUpdateColumns(updates map[string]any) {
-	for key, value := range updates {
-		if key == "" {
-			continue
-		}
-		column := strings.ToUpper(key[:1]) + key[1:]
-		if column != key {
-			if _, exists := updates[column]; !exists {
-				updates[column] = value
-			}
-			delete(updates, key)
-		}
-	}
 }
 
 func (r *GormContentTypeRepository) List(ctx context.Context) ([]models.ContentType, error) {
@@ -235,7 +220,7 @@ func (r *GormContentTypeRepository) Update(ctx context.Context, id string, updat
 		return nil, err
 	}
 
-	normalizeUpdateColumns(updates)
+	utils.NormalizeUpdateColumns(updates)
 
 	if newName, ok := updates["Name"].(string); ok {
 		q := gorm.G[models.ContentType](r.db).Where(`"Name" = ? AND "Id" != ?`, newName, id)

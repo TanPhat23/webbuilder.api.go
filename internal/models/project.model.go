@@ -203,7 +203,8 @@ func validateSafeRelativePath(raw, fallback string) (string, error) {
 	return trimmed, nil
 }
 
-func isSupabaseServiceRoleJWT(key string) bool {
+// IsSupabaseServiceRoleJWT reports whether key is a JWT whose role claim is service_role.
+func IsSupabaseServiceRoleJWT(key string) bool {
 	parts := strings.Split(key, ".")
 	if len(parts) != 3 {
 		return false
@@ -256,7 +257,7 @@ func ValidateProjectAuthConfig(raw json.RawMessage) (*json.RawMessage, error) {
 		if cfg.SupabaseAnonKey == "" || len(cfg.SupabaseAnonKey) > 1024 || strings.ContainsAny(cfg.SupabaseAnonKey, " \t\r\n") {
 			return nil, errors.New("supabaseAnonKey is required and must not contain whitespace")
 		}
-		if strings.HasPrefix(cfg.SupabaseAnonKey, "sb_secret_") || isSupabaseServiceRoleJWT(cfg.SupabaseAnonKey) {
+		if strings.HasPrefix(cfg.SupabaseAnonKey, "sb_secret_") || IsSupabaseServiceRoleJWT(cfg.SupabaseAnonKey) {
 			return nil, errors.New("do not use a Supabase secret or service_role key; use the public anon or publishable key")
 		}
 		oauthProviders, err := normalizeOAuthProviders(cfg.OAuthProviders)

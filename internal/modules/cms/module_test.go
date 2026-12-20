@@ -124,7 +124,7 @@ func TestModuleRouterAuthAndNoShadowedRoutes(t *testing.T) {
 		c.Locals("userId", uid)
 		return c.Next()
 	}
-	authorizer := authz.NewAuthorizer(&projectAccessLookup{projects: projRepo})
+	authorizer := httpx.NewProjectAccessAuthorizer(projRepo, nil)
 	router := httpx.NewRouter(api, authMW, authorizer)
 	mod.RegisterRoutes(router)
 

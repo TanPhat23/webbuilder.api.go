@@ -24,7 +24,7 @@ jobs:
       - run: go vet ./...
       # Postgres 17 behind PgBouncer in transaction mode, for the appdata isolation tests.
       - name: Start the appdata test database
-        run: docker compose -f internal/appdata/compose.test.yml up -d --wait
+        run: docker compose -f internal/modules/appdata/compose.test.yml up -d --wait
       # One package at a time, as the project runs them locally.
       - name: Test
         env:

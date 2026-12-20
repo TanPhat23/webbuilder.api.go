@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"my-go-app/internal/models"
+	"my-go-app/pkg/utils"
 )
 
 var (
@@ -129,7 +130,7 @@ func (r *gormCustomElementRepository) Update(ctx context.Context, id string, use
 		return nil, fmt.Errorf("failed to find custom element: %w", err)
 	}
 
-	normalizeUpdateColumns(updates)
+	utils.NormalizeUpdateColumns(updates)
 
 	result := r.db.WithContext(ctx).
 		Model(&customElement).
@@ -349,7 +350,7 @@ func (r *gormCustomElementTypeRepository) Update(ctx context.Context, id string,
 		return nil, fmt.Errorf("failed to find custom element type: %w", err)
 	}
 
-	normalizeUpdateColumns(updates)
+	utils.NormalizeUpdateColumns(updates)
 
 	if err := r.db.WithContext(ctx).Model(&customElementType).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("failed to update custom element type: %w", err)

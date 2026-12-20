@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -51,4 +52,20 @@ func MarshalRawJSON(v any) (*json.RawMessage, error) {
 	}
 	msg := json.RawMessage(b)
 	return &msg, nil
+}
+
+// NormalizeUpdateColumns maps JSON-style camelCase field keys to PascalCase model column keys in place.
+func NormalizeUpdateColumns(updates map[string]any) {
+	for key, value := range updates {
+		if key == "" {
+			continue
+		}
+		column := strings.ToUpper(key[:1]) + key[1:]
+		if column != key {
+			if _, exists := updates[column]; !exists {
+				updates[column] = value
+			}
+			delete(updates, key)
+		}
+	}
 }
