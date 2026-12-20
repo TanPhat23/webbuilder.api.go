@@ -20,6 +20,7 @@ import (
 	"my-go-app/internal/modules/figma"
 	"my-go-app/internal/modules/media"
 	"my-go-app/internal/modules/payments"
+	"my-go-app/internal/modules/platformauth"
 	"my-go-app/internal/modules/projects"
 	"my-go-app/internal/modules/siteauthmod"
 	"my-go-app/internal/modules/supabaseint"
@@ -66,8 +67,9 @@ type App struct {
 	userInfo    auth.UserInfoFetcher
 	resolver    auth.IdentityResolver
 	authorizer  httpx.ProjectAuthorizer
-	modules     []routeModule
-	paymentsMod *payments.Module
+	modules      []routeModule
+	platformAuth *platformauth.Module
+	paymentsMod  *payments.Module
 	webhooksMod *webhooks.Module
 	closers     []func()
 }
@@ -251,14 +253,26 @@ func New(deps Deps) *App {
 		}
 	}
 
+	var userProfiles platformauth.UserProfileLookup
+	if svc := usersMod.Service(); svc != nil {
+		userProfiles = svc
+	}
+	platformAuthMod := platformauth.New(platformauth.Deps{
+		Config:         platformauth.LoadConfigFromEnv(),
+		AccessVerifier: deps.Verifier,
+		UserInfo:       deps.UserInfo,
+		Users:          userProfiles,
+	})
+
 	return &App{
-		bus:         bus,
-		tokenLookup: tokenLookup,
-		verifier:    deps.Verifier,
-		userInfo:    deps.UserInfo,
-		resolver:    resolver,
-		authorizer:  authorizer,
-		paymentsMod: paymentsMod,
+		bus:          bus,
+		tokenLookup:  tokenLookup,
+		verifier:     deps.Verifier,
+		userInfo:     deps.UserInfo,
+		resolver:     resolver,
+		authorizer:   authorizer,
+		platformAuth: platformAuthMod,
+		paymentsMod:  paymentsMod,
 		webhooksMod: webhooksMod,
 		closers:     closers,
 		modules: []routeModule{
@@ -298,10 +312,14 @@ func subscribeRBACAccessChanged(bus *events.Bus, rdb *redis.Client) func() {
 	})
 }
 
-// RegisterRoutes mounts all module endpoints onto fiberApp under /api/v1.
+// RegisterRoutes mounts platform auth endpoints at /api/auth/* & /api/gettoken
+// and all module endpoints onto fiberApp under /api/v1.
 func (a *App) RegisterRoutes(fiberApp *fiber.App) {
 	if a == nil || fiberApp == nil {
 		return
+	}
+	if a.platformAuth != nil {
+		a.platformAuth.RegisterRoutes(fiberApp)
 	}
 	api := fiberApp.Group("/api/v1")
 	router := httpx.NewRouter(

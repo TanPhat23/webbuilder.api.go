@@ -178,24 +178,33 @@ func NewAuthenticate(tokenLookup AgentTokenLookup, opts ...AuthOption) fiber.Han
 		if err != nil {
 			switch {
 			case errors.Is(err, auth.ErrEmailUnverifiedConflict):
+				log.Printf("Identity resolution rejected for subject %s: email_unverified (%v)", claims.Subject, err)
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+					"code":  "email_unverified",
 					"error": "Unauthorized: Email address must be verified before linking an existing account",
 				})
 			case errors.Is(err, auth.ErrIdentityConflict):
+				log.Printf("Identity resolution rejected for subject %s: identity_conflict (%v)", claims.Subject, err)
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+					"code":  "identity_conflict",
 					"error": "Unauthorized: Account identity conflict",
 				})
 			case errors.Is(err, auth.ErrEmailRequired):
+				log.Printf("Identity resolution rejected for subject %s: email_required (%v)", claims.Subject, err)
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+					"code":  "email_required",
 					"error": "Unauthorized: Email claim is required",
 				})
 			case errors.Is(err, auth.ErrInvalidToken):
+				log.Printf("Identity resolution rejected for subject %s: invalid_token (%v)", claims.Subject, err)
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+					"code":  "invalid_token",
 					"error": "Unauthorized: Invalid token",
 				})
 			default:
 				log.Printf("Identity resolution failed for subject %s: %v", claims.Subject, err)
 				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+					"code":  "auth_failed",
 					"error": "Internal server error",
 				})
 			}
